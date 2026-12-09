@@ -15,7 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { BarChart3, Clock, ShieldCheck } from "lucide-react";
+import { BarChart3, Clock, Download, FileText, ShieldCheck } from "lucide-react";
 import { CommandCenterSnapshot } from "@/lib/types";
 import { cn, formatTimeShort } from "@/lib/utils";
 
@@ -24,6 +24,99 @@ interface AnalyticsViewProps {
 }
 
 export function AnalyticsView({ snapshot }: AnalyticsViewProps) {
+  const totalEmergencies = snapshot.hazards.length;
+  const criticalEmergencies = snapshot.hazards.filter(
+    (h) => h.severity === "CRITICAL"
+  ).length;
+  const availableVehicles = snapshot.vehicles.filter(
+    (v) => v.status === "IDLE"
+  ).length;
+  const totalAvailableSupplies = snapshot.suppliers.reduce(
+    (acc, s) =>
+      acc + s.waterStock + s.medicalStock + s.foodStock + s.shelterStock + s.fuelStock,
+    0
+  );
+  const reliefCampCapacity = snapshot.reliefZones.reduce(
+    (acc, z) => acc + z.population,
+    0
+  );
+  const activeMissions = snapshot.dispatches.filter(
+    (d) => d.status === "IN_TRANSIT" || d.status === "REROUTED"
+  ).length;
+
+  const exportCsv = () => {
+    const headers = [
+      "OrderCode",
+      "ResourceType",
+      "Quantity",
+      "Supplier",
+      "ReliefZone",
+      "Vehicle",
+      "Status",
+      "PriorityScore",
+      "CreatedAt",
+    ];
+    const rows = snapshot.dispatches.map((d) => [
+      d.orderCode,
+      d.resourceType,
+      d.quantity,
+      `"${(d.supplierName ?? "").replace(/"/g, '""')}"`,
+      `"${(d.reliefZoneName ?? "").replace(/"/g, '""')}"`,
+      d.vehicleCallsign ?? "",
+      d.status,
+      d.priorityScore,
+      d.createdAt,
+    ]);
+    const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `aegis-flow-report-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const exportPdf = () => {
+    const win = window.open("", "_blank", "width=960,height=720");
+    if (!win) return;
+    const rowsHtml = snapshot.dispatches
+      .slice(0, 25)
+      .map(
+        (d) =>
+          `<tr><td>${d.orderCode}</td><td>${d.quantity} ${d.resourceType}</td><td>${d.supplierName}</td><td>${d.reliefZoneName}</td><td>${d.vehicleCallsign}</td><td>${d.status}</td></tr>`
+      )
+      .join("");
+    win.document.write(`
+      <html><head><title>AEGIS-FLOW Emergency Operations Report</title>
+      <style>
+        body{font-family:system-ui,sans-serif;padding:24px;color:#0f172a}
+        h1{margin:0 0 4px}
+        .meta{color:#475569;font-size:13px;margin-bottom:16px}
+        .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:18px}
+        .card{border:1px solid #cbd5e1;border-radius:8px;padding:10px}
+        table{width:100%;border-collapse:collapse;font-size:12px}
+        th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}
+        th{background:#f1f5f9}
+      </style></head><body>
+      <h1>EMERGENCY OPERATIONS CENTRE — Situation & Supply Report</h1>
+      <div class="meta">Theater: ${snapshot.simulation.locationName} | Generated: ${new Date().toLocaleString()}</div>
+      <div class="grid">
+        <div class="card"><b>Total Emergencies:</b> ${totalEmergencies} (${criticalEmergencies} Critical)</div>
+        <div class="card"><b>Available Vehicles:</b> ${availableVehicles} / ${snapshot.vehicles.length}</div>
+        <div class="card"><b>Total Supplies:</b> ${totalAvailableSupplies.toLocaleString()} units</div>
+        <div class="card"><b>Relief Camp Pop.:</b> ${reliefCampCapacity.toLocaleString()}</div>
+        <div class="card"><b>Active Missions:</b> ${activeMissions}</div>
+        <div class="card"><b>Fulfillment Rate:</b> ${snapshot.kpis.fulfillmentRatePct}% (Avg ETA ${snapshot.kpis.avgDeliveryEta}m)</div>
+      </div>
+      <h3>Recent Dispatch Manifests</h3>
+      <table><thead><tr><th>Order</th><th>Cargo</th><th>Supplier</th><th>Destination</th><th>Unit</th><th>Status</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <script>window.onload=function(){window.print();}</script>
+      </body></html>
+    `);
+    win.document.close();
+  };
+
   const zoneCoverageData = snapshot.reliefZones.map((z) => {
     const need = z.waterNeed + z.medicalNeed + z.foodNeed + z.shelterNeed + z.fuelNeed;
     const del =
@@ -41,6 +134,63 @@ export function AnalyticsView({ snapshot }: AnalyticsViewProps) {
 
   return (
     <div className="h-full overflow-y-auto space-y-4 pr-1">
+      {/* Executive Summary Bar + Export Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#111828] p-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 flex-1">
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Total Emergencies</div>
+            <div className="text-base font-bold font-mono text-white">
+              {totalEmergencies} <span className="text-xs text-rose-400">({criticalEmergencies} crit)</span>
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Available Vehicles</div>
+            <div className="text-base font-bold font-mono text-cyan-300">
+              {availableVehicles}/{snapshot.vehicles.length}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Available Supplies</div>
+            <div className="text-base font-bold font-mono text-emerald-300">
+              {totalAvailableSupplies.toLocaleString()}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Camp Capacity</div>
+            <div className="text-base font-bold font-mono text-white">
+              {reliefCampCapacity.toLocaleString()}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Active Missions</div>
+            <div className="text-base font-bold font-mono text-amber-300">
+              {activeMissions}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] font-mono uppercase text-slate-400">Fulfillment</div>
+            <div className="text-base font-bold font-mono text-emerald-400">
+              {snapshot.kpis.fulfillmentRatePct}%
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={exportCsv}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0D1322] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition"
+          >
+            <Download className="h-3.5 w-3.5 text-cyan-400" /> Export CSV
+          </button>
+          <button
+            onClick={exportPdf}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-xs font-semibold text-white transition"
+          >
+            <FileText className="h-3.5 w-3.5" /> Export PDF
+          </button>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Supply Fulfillment Trajectory */}
         <div className="rounded-xl border border-slate-800 bg-[#0F1623]/95 p-4">

@@ -1,6 +1,8 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   AlertTriangle,
@@ -9,6 +11,7 @@ import {
   Boxes,
   Compass,
   Cpu,
+  Map as MapIcon,
   MapPin,
   PackageCheck,
   RotateCcw,
@@ -33,36 +36,44 @@ export type NavSection =
 
 interface SidebarNavProps {
   snapshot: CommandCenterSnapshot;
-  activeSection: NavSection;
+  activeSection?: NavSection;
   busyAction: string | null;
-  onSelectSection: (section: NavSection) => void;
+  onSelectSection?: (section: NavSection) => void;
   onResetDemo: () => void;
 }
 
 export function SidebarNav({
   snapshot,
-  activeSection,
+  activeSection = "dashboard",
   busyAction,
   onSelectSection,
   onResetDemo,
 }: SidebarNavProps) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const isMapPage = pathname === "/map";
+
   const emergencyCount = snapshot.hazards.length;
   const deficitCount = snapshot.reliefZones.filter(
     (z) => z.urgency === "CRITICAL" || z.urgency === "HIGH"
   ).length;
   const pendingRequests = snapshot.dispatches.filter(
-    (d) => d.status === "PENDING_HITL" || d.status === "IN_TRANSIT" || d.status === "REROUTED"
+    (d) =>
+      d.status === "PENDING_HITL" ||
+      d.status === "IN_TRANSIT" ||
+      d.status === "REROUTED"
   ).length;
   const criticalNotifs = snapshot.logs.filter(
     (l) => l.severity === "CRITICAL" || l.severity === "WARN"
   ).length;
 
   const navItems: Array<{
-    id: NavSection;
+    id: NavSection | "map";
     label: string;
     icon: React.ReactNode;
     badge?: number;
     badgeColor?: string;
+    href?: string;
   }> = [
     {
       id: "dashboard",
@@ -78,6 +89,12 @@ export function SidebarNav({
       id: "planner",
       label: "AI Mission Planner",
       icon: <Compass className="h-4 w-4" />,
+    },
+    {
+      id: "map",
+      label: "MAP",
+      icon: <MapIcon className="h-4 w-4" />,
+      href: "/map",
     },
     {
       id: "emergencies",
@@ -124,6 +141,14 @@ export function SidebarNav({
     },
   ];
 
+  const handleItemClick = (id: NavSection) => {
+    if (isMapPage || !onSelectSection) {
+      router.push(id === "dashboard" ? "/" : `/?section=${id}`);
+    } else {
+      onSelectSection(id);
+    }
+  };
+
   return (
     <aside className="w-[248px] shrink-0 bg-[#0D1322] border-r border-slate-800/80 flex flex-col h-full select-none">
       {/* Brand Card */}
@@ -149,11 +174,40 @@ export function SidebarNav({
       {/* Navigation Links */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
         {navItems.map((item) => {
-          const active = activeSection === item.id;
+          const active =
+            item.id === "map"
+              ? isMapPage
+              : !isMapPage && activeSection === item.id;
+
+          if (item.href) {
+            return (
+              <Link
+                key={item.id}
+                href={item.href}
+                className={cn(
+                  "w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition",
+                  active
+                    ? "bg-gradient-to-r from-indigo-500/85 to-blue-600/80 text-white shadow-[0_4px_14px_rgba(79,70,229,0.35)]"
+                    : "text-slate-300 hover:bg-slate-800/60 hover:text-white"
+                )}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <span className={active ? "text-white" : "text-cyan-400"}>
+                    {item.icon}
+                  </span>
+                  <span className="truncate font-semibold">{item.label}</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-cyan-500/20 text-cyan-300 border border-cyan-500/35">
+                  GIS
+                </span>
+              </Link>
+            );
+          }
+
           return (
             <button
               key={item.id}
-              onClick={() => onSelectSection(item.id)}
+              onClick={() => handleItemClick(item.id as NavSection)}
               className={cn(
                 "w-full flex items-center justify-between px-3 py-2 rounded-lg text-[13px] font-medium transition",
                 active

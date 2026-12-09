@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { Bot, ChevronRight, ShieldAlert, Sparkles } from "lucide-react";
+import Link from "next/link";
+import { Bot, ChevronRight, Map as MapIcon, ShieldAlert, Sparkles } from "lucide-react";
 import { AgentStreamPanel } from "@/components/AgentStreamPanel";
 import { AnalyticsView } from "@/components/AnalyticsView";
 import {
@@ -16,7 +17,7 @@ import { FleetInspectorView } from "@/components/FleetInspectorView";
 import { OperationsHeader } from "@/components/OperationsHeader";
 import { NavSection, SidebarNav } from "@/components/SidebarNav";
 import { SupplyMatrixView } from "@/components/SupplyMatrixView";
-import { CommandCenterSnapshot, ResourceType } from "@/lib/types";
+import { useCommandCenter } from "@/lib/useCommandCenter";
 
 const TacticalMap = dynamic(() => import("@/components/TacticalMap"), {
   ssr: false,
@@ -27,12 +28,38 @@ const TacticalMap = dynamic(() => import("@/components/TacticalMap"), {
   ),
 });
 
+const VALID_SECTIONS: NavSection[] = [
+  "dashboard",
+  "swarm",
+  "planner",
+  "emergencies",
+  "inventory",
+  "suppliers",
+  "fleet",
+  "requests",
+  "analytics",
+  "notifications",
+];
+
 export default function AegisFlowPage() {
-  const [snapshot, setSnapshot] = useState<CommandCenterSnapshot | null>(null);
-  const [sseConnected, setSseConnected] = useState(false);
+  const {
+    snapshot,
+    sseConnected,
+    busyAction,
+    locationError,
+    toggleRun,
+    setSpeed,
+    stepTick,
+    switchScenario,
+    resetDemo,
+    injectChaos,
+    resolveHitl,
+    createManualDispatch,
+    useGpsLocation,
+    searchLocation,
+  } = useCommandCenter();
+
   const [activeSection, setActiveSection] = useState<NavSection>("dashboard");
-  const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [locationError, setLocationError] = useState<string | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
   const [focusCoord, setFocusCoord] = useState<{
     lat: number;
@@ -41,169 +68,9 @@ export default function AegisFlowPage() {
   } | null>(null);
 
   useEffect(() => {
-    let mounted = true;
-
-    fetch("/api/state")
-      .then((res) => res.json())
-      .then((data: CommandCenterSnapshot) => {
-        if (mounted && data?.simulation) {
-          setSnapshot(data);
-        }
-      })
-      .catch(() => undefined);
-
-    const es = new EventSource("/api/stream");
-    es.onopen = () => {
-      if (mounted) setSseConnected(true);
-    };
-    es.onmessage = (ev) => {
-      if (!mounted) return;
-      try {
-        const data = JSON.parse(ev.data) as CommandCenterSnapshot;
-        if (data?.simulation) {
-          setSnapshot(data);
-          setSseConnected(true);
-        }
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-    es.onerror = () => {
-      if (mounted) setSseConnected(false);
-    };
-
-    return () => {
-      mounted = false;
-      es.close();
-    };
-  }, []);
-
-  const postAction = useCallback(
-    async (url: string, body: Record<string, unknown>, key: string) => {
-      setBusyAction(key);
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (res.ok) {
-          const updated = (await res.json()) as CommandCenterSnapshot;
-          if (updated?.simulation) setSnapshot(updated);
-        }
-      } finally {
-        setBusyAction(null);
-      }
-    },
-    []
-  );
-
-  const handleToggleRun = () => {
-    if (!snapshot) return;
-    postAction(
-      "/api/simulation",
-      { isRunning: !snapshot.simulation.isRunning },
-      "sim"
-    );
-  };
-
-  const handleSetSpeed = (speedMultiplier: number) => {
-    postAction("/api/simulation", { speedMultiplier }, "sim");
-  };
-
-  const handleStep = () => {
-    postAction("/api/simulation", { action: "step" }, "sim");
-  };
-
-  const handleSwitchScenario = (scenarioKey: string) => {
-    postAction("/api/simulation", { scenarioKey }, "sim");
-  };
-
-  const handleResetDemo = () => {
-    if (!snapshot) return;
-    postAction(
-      "/api/simulation",
-      { scenarioKey: snapshot.simulation.scenarioKey },
-      "sim"
-    );
-  };
-
-  const handleInjectChaos = (chaosType: string) => {
-    postAction("/api/chaos", { chaosType }, "chaos");
-  };
-
-  const handleHitlDecision = (orderId: string, decision: "APPROVE" | "OVERRIDE") => {
-    postAction("/api/hitl", { orderId, decision }, "hitl");
-  };
-
-  const handleCreateManualDispatch = (params: {
-    supplierId: string;
-    reliefZoneId: string;
-    resourceType: ResourceType;
-    quantity: number;
-  }) => {
-    postAction("/api/dispatch", params, "dispatch");
-  };
-
-  const handleUseGpsLocation = useCallback(() => {
-    setLocationError(null);
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setLocationError("Browser GPS unavailable");
-      return;
-    }
-    setBusyAction("location");
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const res = await fetch("/api/location", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              lat: pos.coords.latitude,
-              lng: pos.coords.longitude,
-            }),
-          });
-          if (res.ok) {
-            const updated = (await res.json()) as CommandCenterSnapshot;
-            if (updated?.simulation) setSnapshot(updated);
-          } else {
-            const err = await res.json().catch(() => ({}));
-            setLocationError(err.error || "Failed to apply GPS location");
-          }
-        } finally {
-          setBusyAction(null);
-        }
-      },
-      (err) => {
-        setBusyAction(null);
-        setLocationError(
-          err.code === 1
-            ? "Location permission denied — enter a city name"
-            : "Unable to acquire GPS fix"
-        );
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  }, []);
-
-  const handleSearchLocation = useCallback(async (query: string) => {
-    setLocationError(null);
-    setBusyAction("location");
-    try {
-      const res = await fetch("/api/location", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query }),
-      });
-      if (res.ok) {
-        const updated = (await res.json()) as CommandCenterSnapshot;
-        if (updated?.simulation) setSnapshot(updated);
-      } else {
-        const err = await res.json().catch(() => ({}));
-        setLocationError(err.error || "Location not found");
-      }
-    } finally {
-      setBusyAction(null);
+    const param = new URLSearchParams(window.location.search).get("section");
+    if (param && VALID_SECTIONS.includes(param as NavSection)) {
+      setActiveSection(param as NavSection);
     }
   }, []);
 
@@ -225,13 +92,13 @@ export default function AegisFlowPage() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[#090D16] text-slate-100">
-      {/* Left Navigation Sidebar */}
+      {/* Persistent Left Navigation Sidebar */}
       <SidebarNav
         snapshot={snapshot}
         activeSection={activeSection}
         busyAction={busyAction}
         onSelectSection={setActiveSection}
-        onResetDemo={handleResetDemo}
+        onResetDemo={resetDemo}
       />
 
       {/* Right Main Operations Shell */}
@@ -241,12 +108,12 @@ export default function AegisFlowPage() {
           sseConnected={sseConnected}
           busyAction={busyAction}
           locationError={locationError}
-          onToggleRun={handleToggleRun}
-          onSetSpeed={handleSetSpeed}
-          onStep={handleStep}
-          onRunAiPlanner={() => handleInjectChaos("FLASH_FLOOD_HWY9")}
-          onUseGpsLocation={handleUseGpsLocation}
-          onSearchLocation={handleSearchLocation}
+          onToggleRun={toggleRun}
+          onSetSpeed={setSpeed}
+          onStep={stepTick}
+          onRunAiPlanner={() => injectChaos("FLASH_FLOOD_HWY9")}
+          onUseGpsLocation={useGpsLocation}
+          onSearchLocation={searchLocation}
         />
 
         {/* Active Section Body */}
@@ -262,7 +129,7 @@ export default function AegisFlowPage() {
                 />
               </div>
 
-              {/* Compact Bottom Live Swarm Ticker */}
+              {/* Compact Bottom Live Swarm Ticker + Quick Link to Dedicated Full-Page MAP */}
               {latestLog && (
                 <div className="shrink-0 rounded-xl border border-slate-800/90 bg-[#101727] px-4 py-2 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -279,7 +146,7 @@ export default function AegisFlowPage() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5 shrink-0">
                     {pendingHitlCount > 0 && (
                       <button
                         onClick={() => setActiveSection("requests")}
@@ -288,11 +155,17 @@ export default function AegisFlowPage() {
                         <ShieldAlert className="h-3 w-3" /> {pendingHitlCount} HITL
                       </button>
                     )}
+                    <Link
+                      href="/map"
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-medium text-cyan-300 transition"
+                    >
+                      <MapIcon className="h-3.5 w-3.5" /> Full MAP
+                    </Link>
                     <button
                       onClick={() => setActiveSection("swarm")}
                       className="flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-indigo-200 transition"
                     >
-                      Open Swarm Stream <ChevronRight className="h-3.5 w-3.5" />
+                      Swarm Stream <ChevronRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -306,7 +179,7 @@ export default function AegisFlowPage() {
                 snapshot={snapshot}
                 busyAction={busyAction}
                 selectedVehicleId={selectedVehicleId}
-                onHitlDecision={handleHitlDecision}
+                onHitlDecision={resolveHitl}
                 onFocusCoord={(lat, lng) => {
                   setFocusCoord({ lat, lng, key: Date.now() });
                   setActiveSection("dashboard");
@@ -320,8 +193,9 @@ export default function AegisFlowPage() {
             <MissionPlannerView
               snapshot={snapshot}
               busyAction={busyAction}
-              onSwitchScenario={handleSwitchScenario}
-              onInjectChaos={handleInjectChaos}
+              onSwitchScenario={switchScenario}
+              onInjectChaos={injectChaos}
+              onAuthorizeDispatch={createManualDispatch}
             />
           )}
 
@@ -339,7 +213,7 @@ export default function AegisFlowPage() {
             <SupplyMatrixView
               snapshot={snapshot}
               busyAction={busyAction}
-              onCreateManualDispatch={handleCreateManualDispatch}
+              onCreateManualDispatch={createManualDispatch}
             />
           )}
 
@@ -359,7 +233,7 @@ export default function AegisFlowPage() {
             <ReliefRequestsView
               snapshot={snapshot}
               busyAction={busyAction}
-              onHitlDecision={handleHitlDecision}
+              onHitlDecision={resolveHitl}
             />
           )}
 

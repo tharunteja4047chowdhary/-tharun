@@ -1,15 +1,17 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
   Bell,
   Bot,
+  BrainCircuit,
   CheckCircle2,
   Compass,
   Cpu,
   Flame,
   MapPin,
+  Send,
   ShieldAlert,
   Sparkles,
   Truck,
@@ -17,7 +19,8 @@ import {
   Waves,
   XCircle,
 } from "lucide-react";
-import { CommandCenterSnapshot } from "@/lib/types";
+import { IntelligenceRecommendation } from "@/app/api/intelligence/route";
+import { CommandCenterSnapshot, ResourceType } from "@/lib/types";
 import { cn, formatTimeShort } from "@/lib/utils";
 
 export function MissionPlannerView({
@@ -25,12 +28,41 @@ export function MissionPlannerView({
   busyAction,
   onSwitchScenario,
   onInjectChaos,
+  onAuthorizeDispatch,
 }: {
   snapshot: CommandCenterSnapshot;
   busyAction: string | null;
   onSwitchScenario: (key: string) => void;
   onInjectChaos: (type: string) => void;
+  onAuthorizeDispatch: (params: {
+    supplierId: string;
+    reliefZoneId: string;
+    resourceType: ResourceType;
+    quantity: number;
+  }) => Promise<unknown>;
 }) {
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiBriefing, setAiBriefing] = useState<{
+    generatedAt: string;
+    aiPowered: boolean;
+    situationSummary: string;
+    recommendations: IntelligenceRecommendation[];
+  } | null>(null);
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+
+  const generateIntelligence = async () => {
+    setAiLoading(true);
+    try {
+      const res = await fetch("/api/intelligence", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setAiBriefing(data);
+        setDismissedIds([]);
+      }
+    } finally {
+      setAiLoading(false);
+    }
+  };
   const chaosTriggers = [
     {
       id: "FLASH_FLOOD_HWY9",
@@ -64,6 +96,98 @@ export function MissionPlannerView({
 
   return (
     <div className="h-full overflow-y-auto space-y-4 pr-1">
+      {/* AI Emergency Intelligence Analyzer */}
+      <div className="rounded-xl border border-indigo-500/35 bg-[#111828] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <BrainCircuit className="h-4 w-4 text-cyan-400" />
+              AI Emergency Intelligence & Decision Support
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Analyzes severity, fleet availability, supply stocks, camp capacity, and hazard risk. All dispatches require authorized human approval.
+            </p>
+          </div>
+          <button
+            onClick={generateIntelligence}
+            disabled={aiLoading}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-xs font-semibold text-white transition"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {aiLoading ? "Analyzing Network..." : "Generate AI Briefing"}
+          </button>
+        </div>
+
+        {aiBriefing && (
+          <div className="space-y-3 pt-1">
+            <div className="rounded-lg border border-cyan-500/30 bg-[#0D1322] p-3">
+              <div className="flex items-center justify-between text-[10px] font-mono text-cyan-300 mb-1">
+                <span>
+                  SITUATION SUMMARY ({aiBriefing.aiPowered ? "GEMINI AI" : "HEURISTIC ENGINE"})
+                </span>
+                <span>{formatTimeShort(aiBriefing.generatedAt)}</span>
+              </div>
+              <p className="text-xs text-slate-100 leading-relaxed">
+                {aiBriefing.situationSummary}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {aiBriefing.recommendations
+                .filter((r) => !dismissedIds.includes(r.id))
+                .map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="rounded-xl border border-slate-800 bg-[#0D1322] p-3.5 space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono font-bold text-indigo-300">
+                        {rec.category}
+                      </span>
+                      <span
+                        className={cn(
+                          "px-2 py-0.5 rounded-full text-[10px] font-mono font-bold",
+                          rec.severity === "CRITICAL"
+                            ? "bg-rose-500/20 text-rose-300"
+                            : rec.severity === "HIGH"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-cyan-500/20 text-cyan-300"
+                        )}
+                      >
+                        {rec.severity}
+                      </span>
+                    </div>
+                    <div className="text-sm font-semibold text-white">{rec.title}</div>
+                    <p className="text-xs text-slate-200">{rec.recommendation}</p>
+                    <p className="text-[11px] text-slate-400 border-t border-slate-800/80 pt-1.5">
+                      <b className="text-slate-300">Reason:</b> {rec.reason}
+                    </p>
+                    <div className="flex items-center gap-2 pt-1">
+                      {rec.actionPayload && (
+                        <button
+                          onClick={async () => {
+                            await onAuthorizeDispatch(rec.actionPayload!);
+                            setDismissedIds((prev) => [...prev, rec.id]);
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold"
+                        >
+                          <Send className="h-3 w-3" /> Authorize & Dispatch
+                        </button>
+                      )}
+                      <button
+                        onClick={() => setDismissedIds((prev) => [...prev, rec.id])}
+                        className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px]"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="rounded-xl border border-slate-800 bg-[#111828] p-4">
         <h2 className="text-sm font-semibold text-white flex items-center gap-2">
           <Compass className="h-4 w-4 text-indigo-400" />
@@ -361,49 +485,94 @@ export function NotificationsView({
 }: {
   snapshot: CommandCenterSnapshot;
 }) {
+  const [sevFilter, setSevFilter] = useState<
+    "ALL" | "CRITICAL" | "HIGH" | "MEDIUM" | "LOW"
+  >("ALL");
+
+  const mapSeverity = (
+    sev: string
+  ): "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" => {
+    if (sev === "CRITICAL") return "CRITICAL";
+    if (sev === "WARN") return "HIGH";
+    if (sev === "SUCCESS") return "LOW";
+    return "MEDIUM";
+  };
+
+  const filtered = snapshot.logs.filter((l) => {
+    if (sevFilter === "ALL") return true;
+    return mapSeverity(l.severity) === sevFilter;
+  });
+
   return (
     <div className="h-full overflow-y-auto rounded-xl border border-slate-800 bg-[#111828] p-4 space-y-2.5">
-      <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
         <h2 className="text-sm font-semibold text-white flex items-center gap-2">
           <Bell className="h-4 w-4 text-rose-400" />
-          Command Notification & Audit Feed
+          Real-Time Alert & Notification Centre
         </h2>
-        <span className="text-xs font-mono text-slate-400">
-          {snapshot.logs.length} entries
-        </span>
+        <div className="flex items-center gap-1.5">
+          {(["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW"] as const).map((lvl) => (
+            <button
+              key={lvl}
+              onClick={() => setSevFilter(lvl)}
+              className={cn(
+                "px-2 py-0.5 rounded-full text-[10px] font-mono border transition",
+                sevFilter === lvl
+                  ? "bg-indigo-500/25 border-indigo-400/50 text-white"
+                  : "bg-[#0D1322] border-slate-800 text-slate-400 hover:text-slate-200"
+              )}
+            >
+              {lvl}
+            </button>
+          ))}
+        </div>
       </div>
-      {snapshot.logs.map((log) => (
-        <div
-          key={log.id}
-          className="rounded-lg border border-slate-800/80 bg-[#0D1322] p-3 flex items-start justify-between gap-3"
-        >
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-mono">
-              <Bot className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="text-cyan-300 font-semibold">
-                {log.fromAgent} → {log.toAgent}
-              </span>
-              <span className="text-slate-500">{log.eventType}</span>
-              {log.aiPowered ? (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-cyan-300">
-                  <Sparkles className="h-2.5 w-2.5" /> AI
+      {filtered.map((log) => {
+        const mapped = mapSeverity(log.severity);
+        const pillClass =
+          mapped === "CRITICAL"
+            ? "bg-rose-500/20 text-rose-300"
+            : mapped === "HIGH"
+            ? "bg-amber-500/20 text-amber-300"
+            : mapped === "MEDIUM"
+            ? "bg-cyan-500/20 text-cyan-300"
+            : "bg-emerald-500/20 text-emerald-300";
+
+        return (
+          <div
+            key={log.id}
+            className="rounded-lg border border-slate-800/80 bg-[#0D1322] p-3 flex items-start justify-between gap-3"
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-mono">
+                <Bot className="h-3.5 w-3.5 text-cyan-400" />
+                <span className="text-cyan-300 font-semibold">
+                  {log.fromAgent} → {log.toAgent}
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-500">
-                  <Cpu className="h-2.5 w-2.5" /> SM
+                <span className={cn("px-1.5 py-0.5 rounded text-[9px] font-bold", pillClass)}>
+                  {mapped}
                 </span>
+                {log.aiPowered ? (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-cyan-300">
+                    <Sparkles className="h-2.5 w-2.5" /> AI
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-500">
+                    <Cpu className="h-2.5 w-2.5" /> SM
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-100">{log.message}</p>
+              {log.reasoning && (
+                <p className="text-[11px] text-slate-400">{log.reasoning}</p>
               )}
             </div>
-            <p className="text-xs text-slate-100">{log.message}</p>
-            {log.reasoning && (
-              <p className="text-[11px] text-slate-400">{log.reasoning}</p>
-            )}
+            <span className="text-[11px] font-mono text-slate-500 shrink-0">
+              {formatTimeShort(log.createdAt)}
+            </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-500 shrink-0">
-            {formatTimeShort(log.createdAt)}
-          </span>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
