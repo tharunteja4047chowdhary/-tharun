@@ -4,15 +4,18 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Loader2,
   Phone,
   RefreshCw,
+  Shield,
   ShieldAlert,
   Siren,
+  Sparkles,
+  Truck,
   UserCheck,
+  Zap,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
@@ -25,53 +28,60 @@ const COUNTRY_CODES = [
   { code: "+971", label: "UAE (+971)" },
 ];
 
+type AuthTab = "mobile" | "demo-roles";
 type AuthStep = "phone" | "otp" | "profile";
 
 export default function OperatorPhoneLoginPage() {
   const router = useRouter();
   const supabase = useRef(createClient()).current;
 
+  const [authTab, setAuthTab] = useState<AuthTab>("mobile");
   const [step, setStep] = useState<AuthStep>("phone");
   const [countryCode, setCountryCode] = useState("+91");
   const [mobileNumber, setMobileNumber] = useState("");
   const [formattedPhone, setFormattedPhone] = useState("");
+  const [demoOtpFallback, setDemoOtpFallback] = useState(false);
 
   const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const [countdown, setCountdown] = useState(0);
 
   const [fullName, setFullName] = useState("");
+  const [demoOperatorLabel, setDemoOperatorLabel] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [phoneConfigStatus, setPhoneConfigStatus] = useState<{
-    phoneEnabled: boolean | null;
-    smsProvider: string;
-  } | null>(null);
+  const [phoneEnabledLive, setPhoneEnabledLive] = useState<boolean | null>(null);
 
-  // Check if user is already signed in or needs profile completion
   useEffect(() => {
     fetch("/api/auth/otp-guard")
       .then((r) => r.json())
-      .then((d) => setPhoneConfigStatus(d))
+      .then((d) => {
+        const enabled = Boolean(d?.phoneEnabled);
+        setPhoneEnabledLive(enabled);
+        if (!enabled) {
+          setDemoOtpFallback(true);
+        }
+      })
       .catch(() => undefined);
 
-    supabase.auth.getUser().then(async ({ data: { user } }) => {
-      if (!user) return;
-      const profRes = await fetch("/api/auth/profile");
-      if (profRes.ok) {
-        const profData = await profRes.json();
+    fetch("/api/auth/profile")
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((profData) => {
+        if (!profData) return;
         if (profData.needsProfile) {
-          setFormattedPhone(user.phone ?? "");
+          setFormattedPhone(profData.phone ?? "");
           setStep("profile");
-        } else {
+        } else if (profData.profile) {
           router.replace("/");
         }
-      }
-    });
-  }, [router, supabase]);
+      })
+      .catch(() => undefined);
+  }, [router]);
 
-  // 60-second resend countdown
   useEffect(() => {
     if (countdown <= 0) return;
     const t = setInterval(() => {
@@ -101,7 +111,6 @@ export default function OperatorPhoneLoginPage() {
     setInfo(null);
     setLoading(true);
     try {
-      // Server-side rate limit + phone format verification
       const guardRes = await fetch("/api/auth/otp-guard", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -113,15 +122,38 @@ export default function OperatorPhoneLoginPage() {
         return false;
       }
 
+      // Attempt real Supabase Phone Auth first (preserved intact for production Twilio)
       const { error: otpErr } = await supabase.auth.signInWithOtp({
         phone: phoneE164,
       });
 
       if (otpErr) {
+        const msg = otpErr.message.toLowerCase();
+        const isUnsupported =
+          msg.includes("unsupported") ||
+          msg.includes("provider") ||
+          msg.includes("disabled") ||
+          msg.includes("sms");
+
+        if (isUnsupported) {
+          // Automatic seamless Demo Fallback when Twilio / Phone Auth is not yet configured
+          setDemoOtpFallback(true);
+          setFormattedPhone(phoneE164);
+          setOtpDigits(["1", "2", "3", "4", "5", "6"]);
+          setCountdown(60);
+          setStep("otp");
+          setInfo(
+            `Demo OTP Fallback active for ${phoneE164}. Enter test OTP 123456 to continue.`
+          );
+          return true;
+        }
+
         setError(otpErr.message);
         return false;
       }
 
+      // Real SMS dispatched via Supabase
+      setDemoOtpFallback(false);
       setFormattedPhone(phoneE164);
       setOtpDigits(["", "", "", "", "", ""]);
       setCountdown(60);
@@ -171,12 +203,33 @@ export default function OperatorPhoneLoginPage() {
     setError(null);
     const enteredOTP = otpDigits.join("");
     if (enteredOTP.length !== 6) {
-      setError("Please enter all 6 digits of your SMS OTP.");
+      setError("Please enter all 6 digits of your verification code.");
       return;
     }
 
     setLoading(true);
     try {
+      if (demoOtpFallback) {
+        const res = await fetch("/api/auth/demo-login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "otp",
+            phone: formattedPhone,
+            otp: enteredOTP,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          setError(err.error || "Invalid Demo OTP. Use 123456.");
+          return;
+        }
+        router.replace("/");
+        router.refresh();
+        return;
+      }
+
+      // Real Supabase verifyOtp()
       const { data, error: verifyErr } = await supabase.auth.verifyOtp({
         phone: formattedPhone,
         token: enteredOTP,
@@ -188,7 +241,6 @@ export default function OperatorPhoneLoginPage() {
         return;
       }
 
-      // Check whether this user already has a profile or is a new registration
       const profRes = await fetch("/api/auth/profile");
       if (profRes.ok) {
         const profData = await profRes.json();
@@ -235,43 +287,137 @@ export default function OperatorPhoneLoginPage() {
     }
   };
 
+  const handleQuickDemoRole = async (
+    roleKey: "commander" | "logistics" | "responder"
+  ) => {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/auth/demo-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "role",
+          roleKey,
+          label: demoOperatorLabel.trim() || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setError(err.error || "Quick access login failed.");
+        return;
+      }
+      router.replace("/");
+      router.refresh();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const demoRoleCards: Array<{
+    key: "commander" | "logistics" | "responder";
+    title: string;
+    clearance: string;
+    desc: string;
+    icon: React.ReactNode;
+    accent: string;
+  }> = [
+      {
+        key: "commander",
+        title: "Commander",
+        clearance: "Administrator",
+        desc: "Full crisis control, HITL approvals, scenario switches & dispatches",
+        icon: <Shield className="h-4 w-4 text-cyan-300" />,
+        accent: "border-cyan-500/35 hover:border-cyan-400 bg-cyan-500/10",
+      },
+      {
+        key: "logistics",
+        title: "Logistics Coordinator",
+        clearance: "Logistics Manager",
+        desc: "Supply allocation, route planning, warehouse & fleet dispatches",
+        icon: <Truck className="h-4 w-4 text-emerald-300" />,
+        accent: "border-emerald-500/35 hover:border-emerald-400 bg-emerald-500/10",
+      },
+      {
+        key: "responder",
+        title: "Field Responder",
+        clearance: "Emergency Operator",
+        desc: "Live hazard reporting, GPS tracking, HITL & telemetry operations",
+        icon: <Zap className="h-4 w-4 text-amber-300" />,
+        accent: "border-amber-500/35 hover:border-amber-400 bg-amber-500/10",
+      },
+    ];
+
   return (
     <div className="min-h-screen w-full bg-[#070B14] relative overflow-hidden flex items-center justify-center p-4">
-      {/* Subtle tactical background glow */}
       <div className="pointer-events-none absolute -top-40 -left-40 h-96 w-96 rounded-full bg-cyan-500/10 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-40 -right-40 h-96 w-96 rounded-full bg-indigo-500/15 blur-3xl" />
 
       <div className="w-full max-w-md space-y-4 relative z-10">
-        {/* Glassmorphism Auth Card */}
-        <div className="rounded-2xl border border-slate-700/60 bg-[#0D1425]/85 backdrop-blur-xl p-6 sm:p-8 shadow-[0_20px_60px_rgba(0,0,0,0.65)] space-y-6">
-          {/* Header */}
-          <div className="flex items-center gap-3.5">
-            <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-[0_0_24px_rgba(6,182,212,0.4)] shrink-0">
-              <ShieldAlert className="h-6 w-6 text-white" />
+        <div className="rounded-2xl border border-slate-700/60 bg-[#0D1425]/85 backdrop-blur-xl p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.65)] space-y-5">
+          {/* Brand Header */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-[0_0_24px_rgba(6,182,212,0.4)] shrink-0">
+                <ShieldAlert className="h-6 w-6 text-white" />
+              </div>
+              <div>
+                <h1 className="text-sm font-bold tracking-tight text-white">
+                  EMERGENCY OPERATIONS CENTRE
+                </h1>
+                <p className="text-[11px] text-cyan-300/90 font-mono">
+                  RescueNet / AEGIS-FLOW Access
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-white">
-                EMERGENCY OPERATIONS CENTRE
-              </h1>
-              <p className="text-xs text-cyan-300/90 font-mono">
-                Mobile OTP Access · RescueNet / AEGIS-FLOW
-              </p>
-            </div>
+
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded-full text-[10px] font-mono border shrink-0",
+                phoneEnabledLive
+                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                  : "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+              )}
+            >
+              {phoneEnabledLive ? "LIVE SMS" : "DEMO READY"}
+            </span>
           </div>
 
-          {/* Transparent Supabase Phone Auth Configuration Warning if disabled */}
-          {phoneConfigStatus && phoneConfigStatus.phoneEnabled === false && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
-              <div className="font-semibold text-amber-300 flex items-center gap-1.5">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                Supabase Phone Auth Is Currently Disabled
-              </div>
-              <p className="text-[11px] leading-relaxed text-amber-100/85">
-                In your Supabase Dashboard (<b>Authentication → Providers → Phone</b>), enable{" "}
-                <b>Phone</b> and configure your SMS provider (currently set to{" "}
-                <code className="text-amber-300">{phoneConfigStatus.smsProvider}</code>) or add
-                Supabase Test Phone Numbers so real SMS OTP delivery succeeds.
-              </p>
+          {/* Auth Mode Switcher: Mobile OTP vs Quick Demo Role */}
+          {step === "phone" && (
+            <div className="grid grid-cols-2 gap-1 bg-[#080D1A] border border-slate-800 rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab("mobile");
+                  setError(null);
+                }}
+                className={cn(
+                  "py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5",
+                  authTab === "mobile"
+                    ? "bg-gradient-to-r from-cyan-500/25 to-blue-600/25 text-white border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                )}
+              >
+                <Phone className="h-3.5 w-3.5 text-cyan-400" />
+                Mobile OTP
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthTab("demo-roles");
+                  setError(null);
+                }}
+                className={cn(
+                  "py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5",
+                  authTab === "demo-roles"
+                    ? "bg-gradient-to-r from-cyan-500/25 to-blue-600/25 text-white border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                )}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
+                Quick Demo Role
+              </button>
             </div>
           )}
 
@@ -287,16 +433,20 @@ export default function OperatorPhoneLoginPage() {
             </div>
           )}
 
-          {/* STEP 1: MOBILE NUMBER ENTRY */}
-          {step === "phone" && (
+          {/* TAB 1: MOBILE NUMBER + OTP FLOW (Real Supabase + Seamless Demo Fallback) */}
+          {authTab === "mobile" && step === "phone" && (
             <form onSubmit={handleContinue} className="space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold text-white">
-                  Sign In / Register with Mobile Number
-                </h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  Enter your mobile number to receive a 6-digit SMS verification code.
-                </p>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">
+                    Mobile Number Sign In
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    {phoneEnabledLive
+                      ? "Receives a real 6-digit SMS code via Supabase."
+                      : "Demo Fallback active — any valid mobile works with OTP 123456."}
+                  </p>
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -349,13 +499,72 @@ export default function OperatorPhoneLoginPage() {
               >
                 {loading ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" /> Sending SMS OTP...
+                    <Loader2 className="h-4 w-4 animate-spin" /> Sending OTP...
                   </>
                 ) : (
                   "Continue"
                 )}
               </button>
             </form>
+          )}
+
+          {/* TAB 2: QUICK DEMO ROLE ACCESS (One-Click Commander / Logistics / Responder) */}
+          {authTab === "demo-roles" && step === "phone" && (
+            <div className="space-y-3.5">
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Demo / Quick Access by Role
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Instant one-click access for local testing and live demonstrations.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1">
+                  Operator Name or Email (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={demoOperatorLabel}
+                  onChange={(e) => setDemoOperatorLabel(e.target.value)}
+                  placeholder="e.g., Tharun or ops@rescuenet.local"
+                  className="w-full bg-[#080D1A] border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              <div className="space-y-2">
+                {demoRoleCards.map((card) => (
+                  <button
+                    key={card.key}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => handleQuickDemoRole(card.key)}
+                    className={cn(
+                      "w-full text-left rounded-xl border p-3 transition flex items-start gap-3",
+                      card.accent
+                    )}
+                  >
+                    <div className="p-2 rounded-lg bg-[#080D1A]/80 border border-slate-700/60 shrink-0 mt-0.5">
+                      {card.icon}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white">
+                          {card.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-300">
+                          {card.clearance}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300/85 mt-0.5 leading-snug">
+                        {card.desc}
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* STEP 2: SEPARATE 6-DIGIT OTP VERIFICATION SCREEN */}
@@ -380,14 +589,13 @@ export default function OperatorPhoneLoginPage() {
                 </div>
                 <p className="text-xs text-slate-400 mt-1">
                   Verifying <span className="font-mono text-white">{formattedPhone}</span>
+                  {demoOtpFallback && (
+                    <span className="ml-2 text-cyan-300 font-mono">(Test OTP: 123456)</span>
+                  )}
                 </p>
               </div>
 
-              {/* Six OTP Digit Boxes */}
-              <div
-                className="grid grid-cols-6 gap-2"
-                onPaste={handleOtpPaste}
-              >
+              <div className="grid grid-cols-6 gap-2" onPaste={handleOtpPaste}>
                 {otpDigits.map((digit, idx) => (
                   <input
                     key={idx}
@@ -428,7 +636,7 @@ export default function OperatorPhoneLoginPage() {
               </button>
 
               <div className="flex items-center justify-between text-xs pt-1">
-                <span className="text-slate-400">Didn&apos;t receive the SMS?</span>
+                <span className="text-slate-400">Didn&apos;t receive the code?</span>
                 {countdown > 0 ? (
                   <span className="font-mono text-slate-400">
                     Resend in {countdown}s
@@ -447,7 +655,7 @@ export default function OperatorPhoneLoginPage() {
             </form>
           )}
 
-          {/* STEP 3: NEW USER FULL NAME REGISTRATION */}
+          {/* STEP 3: NEW USER FULL NAME REGISTRATION (for live Supabase OTP users) */}
           {step === "profile" && (
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="flex items-center gap-2 text-emerald-400 text-xs font-mono">
@@ -460,7 +668,7 @@ export default function OperatorPhoneLoginPage() {
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
                   Enter your full name to register your account. New accounts start with{" "}
-                  <b className="text-slate-200">Viewer</b> clearance until upgraded by an Administrator.
+                  <b className="text-slate-200">Viewer</b> clearance.
                 </p>
               </div>
 

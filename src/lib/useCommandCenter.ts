@@ -241,7 +241,10 @@ export function useCommandCenter() {
   }, []);
 
   const logout = useCallback(async () => {
-    await supabase.auth.signOut();
+    await Promise.allSettled([
+      supabase.auth.signOut(),
+      fetch("/api/auth/demo-login", { method: "DELETE" }),
+    ]);
     router.replace("/login");
     router.refresh();
   }, [supabase, router]);

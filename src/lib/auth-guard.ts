@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { DEMO_COOKIE_NAME, verifyDemoSessionToken } from "./demo-session";
 import { createServerSupabaseClient } from "./supabase/server";
 
 export type OperatorRole =
@@ -12,6 +14,7 @@ export interface AuthenticatedOperator {
   phone: string;
   fullName: string;
   role: OperatorRole;
+  isDemo?: boolean;
 }
 
 const VALID_ROLES: OperatorRole[] = [
@@ -22,8 +25,8 @@ const VALID_ROLES: OperatorRole[] = [
 ];
 
 /**
- * Verifies the Supabase session JWT via supabase.auth.getUser() (never trusting client headers/body)
- * and loads the operator's server-enforced role from public.profiles.
+ * Verifies the Supabase session JWT via supabase.auth.getUser() first,
+ * falling back to the signed httpOnly Demo session cookie when in Demo Mode.
  */
 export async function requireAuthorizedOperator(
   allowedRoles?: OperatorRole[]
@@ -37,48 +40,76 @@ export async function requireAuthorizedOperator(
     error,
   } = await supabase.auth.getUser();
 
-  if (error || !user) {
+  if (!error && user) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("full_name, phone, role")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    const appMetaRole = user.app_metadata?.role;
+    const candidateRole = profile?.role ?? appMetaRole ?? "Viewer";
+    const role: OperatorRole = VALID_ROLES.includes(candidateRole as OperatorRole)
+      ? (candidateRole as OperatorRole)
+      : "Viewer";
+
+    if (allowedRoles && !allowedRoles.includes(role)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: `Access denied for role "${role}". Required role: ${allowedRoles.join(" or ")}.`,
+          },
+          { status: 403 }
+        ),
+      };
+    }
+
     return {
-      ok: false,
-      response: NextResponse.json(
-        { error: "Authentication required. Please sign in with your mobile OTP." },
-        { status: 401 }
-      ),
+      ok: true,
+      operator: {
+        userId: user.id,
+        phone: profile?.phone ?? user.phone ?? "",
+        fullName: profile?.full_name ?? "Operator",
+        role,
+      },
     };
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("full_name, phone, role")
-    .eq("id", user.id)
-    .maybeSingle();
+  // Fallback: verify signed Demo session cookie
+  const cookieStore = await cookies();
+  const demoToken = cookieStore.get(DEMO_COOKIE_NAME)?.value;
+  const demoSession = await verifyDemoSessionToken(demoToken);
 
-  // Never trust user_metadata for role; only server-stored profile.role or app_metadata.role
-  const appMetaRole = user.app_metadata?.role;
-  const candidateRole = profile?.role ?? appMetaRole ?? "Viewer";
-  const role: OperatorRole = VALID_ROLES.includes(candidateRole as OperatorRole)
-    ? (candidateRole as OperatorRole)
-    : "Viewer";
-
-  if (allowedRoles && !allowedRoles.includes(role)) {
+  if (demoSession) {
+    if (allowedRoles && !allowedRoles.includes(demoSession.role)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            error: `Access denied for role "${demoSession.role}". Required role: ${allowedRoles.join(" or ")}.`,
+          },
+          { status: 403 }
+        ),
+      };
+    }
     return {
-      ok: false,
-      response: NextResponse.json(
-        {
-          error: `Access denied for role "${role}". Required role: ${allowedRoles.join(" or ")}.`,
-        },
-        { status: 403 }
-      ),
+      ok: true,
+      operator: {
+        userId: demoSession.userId,
+        phone: demoSession.phone,
+        fullName: demoSession.fullName,
+        role: demoSession.role,
+        isDemo: true,
+      },
     };
   }
 
   return {
-    ok: true,
-    operator: {
-      userId: user.id,
-      phone: profile?.phone ?? user.phone ?? "",
-      fullName: profile?.full_name ?? "Operator",
-      role,
-    },
+    ok: false,
+    response: NextResponse.json(
+      { error: "Authentication required. Please sign in with OTP or Demo Access." },
+      { status: 401 }
+    ),
   };
 }
