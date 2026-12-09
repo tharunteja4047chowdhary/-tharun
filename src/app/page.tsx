@@ -2,19 +2,27 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import { Bot, ChevronRight, ShieldAlert, Sparkles } from "lucide-react";
 import { AgentStreamPanel } from "@/components/AgentStreamPanel";
 import { AnalyticsView } from "@/components/AnalyticsView";
+import {
+  EmergenciesView,
+  MissionPlannerView,
+  NotificationsView,
+  ReliefRequestsView,
+  SuppliersView,
+} from "@/components/DashboardViews";
 import { FleetInspectorView } from "@/components/FleetInspectorView";
-import { FloatingKpiHud } from "@/components/FloatingKpiHud";
+import { OperationsHeader } from "@/components/OperationsHeader";
+import { NavSection, SidebarNav } from "@/components/SidebarNav";
 import { SupplyMatrixView } from "@/components/SupplyMatrixView";
-import { ActiveTab, TacticalHeader } from "@/components/TacticalHeader";
 import { CommandCenterSnapshot, ResourceType } from "@/lib/types";
 
 const TacticalMap = dynamic(() => import("@/components/TacticalMap"), {
   ssr: false,
   loading: () => (
     <div className="w-full h-full min-h-[420px] rounded-xl border border-slate-800 bg-[#070B12] flex items-center justify-center text-xs font-mono text-cyan-400">
-      Initializing Geospatial Command Layer...
+      Initializing Regional Logistics & Hazard Map...
     </div>
   ),
 });
@@ -22,7 +30,7 @@ const TacticalMap = dynamic(() => import("@/components/TacticalMap"), {
 export default function AegisFlowPage() {
   const [snapshot, setSnapshot] = useState<CommandCenterSnapshot | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("command");
+  const [activeSection, setActiveSection] = useState<NavSection>("dashboard");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
@@ -111,6 +119,15 @@ export default function AegisFlowPage() {
     postAction("/api/simulation", { scenarioKey }, "sim");
   };
 
+  const handleResetDemo = () => {
+    if (!snapshot) return;
+    postAction(
+      "/api/simulation",
+      { scenarioKey: snapshot.simulation.scenarioKey },
+      "sim"
+    );
+  };
+
   const handleInjectChaos = (chaosType: string) => {
     postAction("/api/chaos", { chaosType }, "chaos");
   };
@@ -161,7 +178,7 @@ export default function AegisFlowPage() {
         setBusyAction(null);
         setLocationError(
           err.code === 1
-            ? "Permission denied — enter a city name instead"
+            ? "Location permission denied — enter a city name"
             : "Unable to acquire GPS fix"
         );
       },
@@ -192,84 +209,169 @@ export default function AegisFlowPage() {
 
   if (!snapshot) {
     return (
-      <div className="min-h-screen bg-[#090D16] flex flex-col items-center justify-center gap-3 text-cyan-400 font-mono">
-        <div className="h-10 w-10 rounded-full border-2 border-cyan-500/30 border-t-cyan-400 animate-spin" />
+      <div className="min-h-screen bg-[#090D16] flex flex-col items-center justify-center gap-3 text-indigo-400 font-mono">
+        <div className="h-10 w-10 rounded-full border-2 border-indigo-500/30 border-t-indigo-400 animate-spin" />
         <div className="text-sm tracking-widest uppercase">
-          Bootstrapping AEGIS-FLOW Command...
+          Initializing Emergency Operations Centre...
         </div>
       </div>
     );
   }
 
+  const latestLog = snapshot.logs[0];
+  const pendingHitlCount = snapshot.dispatches.filter(
+    (d) => d.status === "PENDING_HITL"
+  ).length;
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#090D16] text-slate-100">
-      <TacticalHeader
+    <div className="h-screen w-screen overflow-hidden flex bg-[#090D16] text-slate-100">
+      {/* Left Navigation Sidebar */}
+      <SidebarNav
         snapshot={snapshot}
-        activeTab={activeTab}
-        sseConnected={sseConnected}
+        activeSection={activeSection}
         busyAction={busyAction}
-        locationError={locationError}
-        onSelectTab={setActiveTab}
-        onToggleRun={handleToggleRun}
-        onSetSpeed={handleSetSpeed}
-        onStep={handleStep}
-        onSwitchScenario={handleSwitchScenario}
-        onInjectChaos={handleInjectChaos}
-        onUseGpsLocation={handleUseGpsLocation}
-        onSearchLocation={handleSearchLocation}
+        onSelectSection={setActiveSection}
+        onResetDemo={handleResetDemo}
       />
 
-      {/* Main Workspace */}
-      <main className="flex-1 overflow-hidden p-3">
-        {activeTab === "command" && (
-          <div className="flex flex-col lg:flex-row gap-3 h-full overflow-hidden">
-            {/* Map-First Canvas with Floating Glass KPI HUD */}
-            <div className="relative flex-1 min-h-[380px] h-full overflow-hidden">
-              <div className="pointer-events-none absolute top-3 left-3 right-3 z-[450]">
-                <FloatingKpiHud snapshot={snapshot} />
-              </div>
-              <TacticalMap
-                snapshot={snapshot}
-                focusCoord={focusCoord}
-                selectedVehicleId={selectedVehicleId}
-                onSelectVehicle={(id) => setSelectedVehicleId(id)}
-              />
-            </div>
+      {/* Right Main Operations Shell */}
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden p-4 gap-3 bg-[#090D16]">
+        <OperationsHeader
+          snapshot={snapshot}
+          sseConnected={sseConnected}
+          busyAction={busyAction}
+          locationError={locationError}
+          onToggleRun={handleToggleRun}
+          onSetSpeed={handleSetSpeed}
+          onStep={handleStep}
+          onRunAiPlanner={() => handleInjectChaos("FLASH_FLOOD_HWY9")}
+          onUseGpsLocation={handleUseGpsLocation}
+          onSearchLocation={handleSearchLocation}
+        />
 
-            {/* Unified Operations Dock (AI Stream + Zones & Fleet) */}
-            <div className="w-full lg:w-[370px] xl:w-[400px] h-[340px] lg:h-full shrink-0 overflow-hidden">
+        {/* Active Section Body */}
+        <main className="flex-1 min-h-0 overflow-hidden flex flex-col gap-2.5">
+          {activeSection === "dashboard" && (
+            <>
+              <div className="flex-1 min-h-0">
+                <TacticalMap
+                  snapshot={snapshot}
+                  focusCoord={focusCoord}
+                  selectedVehicleId={selectedVehicleId}
+                  onSelectVehicle={(id) => setSelectedVehicleId(id)}
+                />
+              </div>
+
+              {/* Compact Bottom Live Swarm Ticker */}
+              {latestLog && (
+                <div className="shrink-0 rounded-xl border border-slate-800/90 bg-[#101727] px-4 py-2 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Bot className="h-4 w-4 text-cyan-400 shrink-0" />
+                    <span className="text-[11px] font-mono font-bold text-cyan-300 shrink-0">
+                      [{latestLog.fromAgent} → {latestLog.toAgent}]
+                    </span>
+                    <span className="text-xs text-slate-200 truncate">
+                      {latestLog.message}
+                    </span>
+                    {latestLog.aiPowered && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-[10px] font-mono text-cyan-300 shrink-0">
+                        <Sparkles className="h-2.5 w-2.5" /> AI
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {pendingHitlCount > 0 && (
+                      <button
+                        onClick={() => setActiveSection("requests")}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[11px] font-semibold animate-pulse"
+                      >
+                        <ShieldAlert className="h-3 w-3" /> {pendingHitlCount} HITL
+                      </button>
+                    )}
+                    <button
+                      onClick={() => setActiveSection("swarm")}
+                      className="flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-indigo-200 transition"
+                    >
+                      Open Swarm Stream <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {activeSection === "swarm" && (
+            <div className="h-full overflow-hidden">
               <AgentStreamPanel
                 snapshot={snapshot}
                 busyAction={busyAction}
                 selectedVehicleId={selectedVehicleId}
                 onHitlDecision={handleHitlDecision}
-                onFocusCoord={(lat, lng) =>
-                  setFocusCoord({ lat, lng, key: Date.now() })
-                }
+                onFocusCoord={(lat, lng) => {
+                  setFocusCoord({ lat, lng, key: Date.now() });
+                  setActiveSection("dashboard");
+                }}
                 onSelectVehicle={(id) => setSelectedVehicleId(id)}
               />
             </div>
-          </div>
-        )}
+          )}
 
-        {activeTab === "supply" && (
-          <SupplyMatrixView
-            snapshot={snapshot}
-            busyAction={busyAction}
-            onCreateManualDispatch={handleCreateManualDispatch}
-          />
-        )}
+          {activeSection === "planner" && (
+            <MissionPlannerView
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onSwitchScenario={handleSwitchScenario}
+              onInjectChaos={handleInjectChaos}
+            />
+          )}
 
-        {activeTab === "fleet" && (
-          <FleetInspectorView
-            snapshot={snapshot}
-            selectedVehicleId={selectedVehicleId}
-            onSelectVehicle={(id) => setSelectedVehicleId(id)}
-          />
-        )}
+          {activeSection === "emergencies" && (
+            <EmergenciesView
+              snapshot={snapshot}
+              onFocusOnMap={(lat, lng) => {
+                setFocusCoord({ lat, lng, key: Date.now() });
+                setActiveSection("dashboard");
+              }}
+            />
+          )}
 
-        {activeTab === "analytics" && <AnalyticsView snapshot={snapshot} />}
-      </main>
+          {activeSection === "inventory" && (
+            <SupplyMatrixView
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onCreateManualDispatch={handleCreateManualDispatch}
+            />
+          )}
+
+          {activeSection === "suppliers" && (
+            <SuppliersView snapshot={snapshot} />
+          )}
+
+          {activeSection === "fleet" && (
+            <FleetInspectorView
+              snapshot={snapshot}
+              selectedVehicleId={selectedVehicleId}
+              onSelectVehicle={(id) => setSelectedVehicleId(id)}
+            />
+          )}
+
+          {activeSection === "requests" && (
+            <ReliefRequestsView
+              snapshot={snapshot}
+              busyAction={busyAction}
+              onHitlDecision={handleHitlDecision}
+            />
+          )}
+
+          {activeSection === "analytics" && (
+            <AnalyticsView snapshot={snapshot} />
+          )}
+
+          {activeSection === "notifications" && (
+            <NotificationsView snapshot={snapshot} />
+          )}
+        </main>
+      </div>
     </div>
   );
 }
