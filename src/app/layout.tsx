@@ -6,6 +6,13 @@ export const metadata: Metadata = {
   title: "AEGIS-FLOW | Autonomous Emergency Supply Chain & Relief Command",
   description:
     "Multi-agent autonomous emergency relief logistics, dynamic hazard avoidance, and tactical supply chain coordination platform.",
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    shortcut: "/icon.svg",
+    apple: "/icon.svg",
+  },
 };
 
 export default function RootLayout({

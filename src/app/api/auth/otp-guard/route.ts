@@ -5,7 +5,17 @@ import { checkAndConsumeOtpRateLimit } from "@/lib/rate-limit";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  if (USE_DEMO_OTP) {
+    return NextResponse.json({
+      phoneEnabled: false,
+      smsProvider: "demo",
+      demoMode: true,
+    });
+  }
+
   try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
     const res = await fetch(
       `${process.env.NEXT_PUBLIC_SUPABASE_URL}/auth/v1/settings`,
       {
@@ -13,8 +23,10 @@ export async function GET() {
           apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
         },
         cache: "no-store",
+        signal: controller.signal,
       }
     );
+    clearTimeout(timeout);
     if (res.ok) {
       const data = await res.json();
       return NextResponse.json({

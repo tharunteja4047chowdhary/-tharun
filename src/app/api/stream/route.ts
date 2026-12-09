@@ -1,3 +1,4 @@
+import { NextRequest } from "next/server";
 import { requireAuthorizedOperator } from "@/lib/auth-guard";
 import {
   ensureSimulationLoopStarted,
@@ -8,7 +9,7 @@ import {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const auth = await requireAuthorizedOperator();
   if (!auth.ok) return auth.response;
 
@@ -29,6 +30,13 @@ export async function GET() {
           // Stream closed
         }
       };
+
+      // Immediately flush SSE preamble so reverse proxies & browsers don't stall
+      try {
+        controller.enqueue(encoder.encode(": connected\n\n"));
+      } catch {
+        return;
+      }
 
       try {
         const initial = await getCommandCenterSnapshot();
@@ -53,6 +61,10 @@ export async function GET() {
         unsubscribe();
         if (heartbeat) clearInterval(heartbeat);
       };
+
+      req.signal.addEventListener("abort", () => {
+        if (cleanup) cleanup();
+      });
     },
     cancel() {
       if (cleanup) cleanup();
@@ -64,6 +76,7 @@ export async function GET() {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   });
 }

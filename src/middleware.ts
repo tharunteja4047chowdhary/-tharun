@@ -5,44 +5,52 @@ import { DEMO_COOKIE_NAME, verifyDemoSessionToken } from "./lib/demo-session";
 const PUBLIC_PATHS = ["/login", "/sos"];
 
 export async function middleware(request: NextRequest) {
-  let supabaseResponse = NextResponse.next({ request });
-
-  const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() {
-          return request.cookies.getAll();
-        },
-        setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value }) =>
-            request.cookies.set(name, value)
-          );
-          supabaseResponse = NextResponse.next({ request });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-        },
-      },
-    }
-  );
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const demoSession = !user
-    ? await verifyDemoSessionToken(request.cookies.get(DEMO_COOKIE_NAME)?.value)
-    : null;
-
-  const isAuthenticated = Boolean(user || demoSession);
   const pathname = request.nextUrl.pathname;
 
+  // Let API routes handle their own 401/403 JSON responses cleanly
   if (pathname.startsWith("/api/")) {
-    return supabaseResponse;
+    return NextResponse.next({ request });
   }
 
+  // Fast-path: check signed HTTP-only Demo Session cookie first (<1ms, zero network)
+  const demoSession = await verifyDemoSessionToken(
+    request.cookies.get(DEMO_COOKIE_NAME)?.value
+  );
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((c) => c.name.startsWith("sb-"));
+
+  let supabaseResponse = NextResponse.next({ request });
+  let user = null;
+  let supabase = null;
+
+  if (!demoSession && hasSupabaseCookie) {
+    supabase = createServerClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+      {
+        cookies: {
+          getAll() {
+            return request.cookies.getAll();
+          },
+          setAll(cookiesToSet) {
+            cookiesToSet.forEach(({ name, value }) =>
+              request.cookies.set(name, value)
+            );
+            supabaseResponse = NextResponse.next({ request });
+            cookiesToSet.forEach(({ name, value, options }) =>
+              supabaseResponse.cookies.set(name, value, options)
+            );
+          },
+        },
+      }
+    );
+
+    const { data } = await supabase.auth.getUser();
+    user = data.user;
+  }
+
+  const isAuthenticated = Boolean(demoSession || user);
   const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 
   if (!isAuthenticated && !isPublic) {
@@ -58,7 +66,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(url);
     }
 
-    if (user) {
+    if (user && supabase) {
       const { data: profile } = await supabase
         .from("profiles")
         .select("id")

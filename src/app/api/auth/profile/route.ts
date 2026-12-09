@@ -6,6 +6,30 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const cookieStore = await cookies();
+  const demo = await verifyDemoSessionToken(
+    cookieStore.get(DEMO_COOKIE_NAME)?.value
+  );
+  if (demo) {
+    return NextResponse.json({
+      needsProfile: false,
+      profile: {
+        id: demo.userId,
+        phone: demo.phone,
+        full_name: demo.fullName,
+        role: demo.role,
+        isDemo: true,
+      },
+    });
+  }
+
+  const hasSupabaseCookie = cookieStore
+    .getAll()
+    .some((c) => c.name.startsWith("sb-"));
+  if (!hasSupabaseCookie) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const supabase = await createServerSupabaseClient();
   const {
     data: { user },
@@ -13,22 +37,6 @@ export async function GET() {
   } = await supabase.auth.getUser();
 
   if (error || !user) {
-    const cookieStore = await cookies();
-    const demo = await verifyDemoSessionToken(
-      cookieStore.get(DEMO_COOKIE_NAME)?.value
-    );
-    if (demo) {
-      return NextResponse.json({
-        needsProfile: false,
-        profile: {
-          id: demo.userId,
-          phone: demo.phone,
-          full_name: demo.fullName,
-          role: demo.role,
-          isDemo: true,
-        },
-      });
-    }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

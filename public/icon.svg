@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="aegisBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+    <linearGradient id="aegisInner" x1="16" y1="12" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#090D16" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#090D16" />
+  <path
+    d="M32 7L12 15.5V30.5C12 43.2 20.5 54.4 32 58C43.5 54.4 52 43.2 52 30.5V15.5L32 7Z"
+    fill="url(#aegisInner)"
+    stroke="url(#aegisBg)"
+    stroke-width="3.5"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M29 21H35V28H42V34H35V41H29V34H22V28H29V21Z"
+    fill="#10B981"
+  />
+</svg>

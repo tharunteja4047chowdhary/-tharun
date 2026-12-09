@@ -26,65 +26,87 @@ export function useCommandCenter() {
 
   useEffect(() => {
     let mounted = true;
+    let es: EventSource | null = null;
+    let sseTimer: ReturnType<typeof setTimeout> | null = null;
+    const controller = new AbortController();
 
-    fetch("/api/auth/profile")
-      .then(async (res) => {
-        if (res.status === 401) {
-          router.replace("/login");
-          return null;
-        }
-        return res.json();
-      })
-      .then((data) => {
-        if (!mounted || !data) return;
-        if (data.needsProfile) {
-          router.replace("/login");
-          return;
-        }
-        if (data.profile) setOperatorProfile(data.profile);
-      })
-      .catch(() => undefined);
+    const startSseAfterWindowLoad = () => {
+      const openStream = () => {
+        if (!mounted || es) return;
+        sseTimer = setTimeout(() => {
+          if (!mounted || es) return;
+          es = new EventSource("/api/stream");
+          es.onopen = () => {
+            if (mounted) setSseConnected(true);
+          };
+          es.onmessage = (ev) => {
+            if (!mounted) return;
+            try {
+              const data = JSON.parse(ev.data) as CommandCenterSnapshot;
+              if (data?.simulation) {
+                setSnapshot(data);
+                setSseConnected(true);
+              }
+            } catch {
+              // Ignore malformed frame
+            }
+          };
+          es.onerror = () => {
+            if (mounted) setSseConnected(false);
+          };
+        }, 120);
+      };
 
-    fetch("/api/state")
-      .then(async (res) => {
-        if (res.status === 401) {
-          router.replace("/login");
-          return null;
-        }
-        return res.json();
-      })
-      .then((data: CommandCenterSnapshot | null) => {
-        if (mounted && data?.simulation) {
-          setSnapshot(data);
-        }
-      })
-      .catch(() => undefined);
-
-    const es = new EventSource("/api/stream");
-    es.onopen = () => {
-      if (mounted) setSseConnected(true);
-    };
-    es.onmessage = (ev) => {
-      if (!mounted) return;
-      try {
-        const data = JSON.parse(ev.data) as CommandCenterSnapshot;
-        if (data?.simulation) {
-          setSnapshot(data);
-          setSseConnected(true);
-        }
-      } catch {
-        // Ignore malformed frame
+      if (document.readyState === "complete") {
+        openStream();
+      } else {
+        window.addEventListener("load", openStream, { once: true });
       }
     };
-    es.onerror = () => {
-      if (mounted) setSseConnected(false);
+
+    Promise.all([
+      fetch("/api/auth/profile", { signal: controller.signal })
+        .then(async (res) => {
+          if (res.status === 401) {
+            window.location.assign("/login");
+            return null;
+          }
+          return res.json();
+        })
+        .catch(() => null),
+      fetch("/api/state", { signal: controller.signal })
+        .then(async (res) => {
+          if (res.status === 401) {
+            window.location.assign("/login");
+            return null;
+          }
+          return res.json();
+        })
+        .catch(() => null),
+    ]).then(([profData, stateData]) => {
+      if (!mounted) return;
+      if (profData?.needsProfile) {
+        window.location.assign("/login");
+        return;
+      }
+      if (profData?.profile) setOperatorProfile(profData.profile);
+      if (stateData?.simulation) setSnapshot(stateData as CommandCenterSnapshot);
+      startSseAfterWindowLoad();
+    });
+
+    const handleBeforeUnload = () => {
+      es?.close();
     };
+    window.addEventListener("beforeunload", handleBeforeUnload);
 
     return () => {
       mounted = false;
-      es.close();
+      controller.abort();
+      if (sseTimer) clearTimeout(sseTimer);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      es?.close();
     };
-  }, [router]);
+  }, []);
 
   const postAction = useCallback(
     async (url: string, body: Record<string, unknown>, key: string) => {
