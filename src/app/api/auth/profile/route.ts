@@ -42,7 +42,7 @@ export async function GET() {
 
   const { data: profile, error: profileErr } = await supabase
     .from("profiles")
-    .select("id, phone, full_name, role, created_at")
+    .select("id, phone, email, full_name, role, created_at")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -58,6 +58,7 @@ export async function GET() {
       needsProfile: true,
       userId: user.id,
       phone: user.phone ?? "",
+      email: user.email ?? "",
     });
   }
 
@@ -88,10 +89,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Check if profile already exists to avoid duplicate profiles or overwriting existing role
   const { data: existing } = await supabase
     .from("profiles")
-    .select("id, phone, full_name, role")
+    .select("id, phone, email, full_name, role")
     .eq("id", user.id)
     .maybeSingle();
 
@@ -99,27 +99,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ profile: existing, alreadyExists: true });
   }
 
-  const phone = user.phone || String(body.phone ?? "").trim();
-  if (!phone) {
+  const phone = user.phone || (String(body.phone ?? "").trim() || null);
+  const email = user.email || (String(body.email ?? "").trim() || null);
+
+  if (!phone && !email) {
     return NextResponse.json(
-      { error: "Verified phone number missing from session." },
+      { error: "Verified phone or email missing from session." },
       { status: 400 }
     );
   }
 
-  // Never trust client-supplied roles: self-registrations always start as Viewer (enforced by RLS too)
   const { data: created, error: insertErr } = await supabase
     .from("profiles")
     .upsert(
       {
         id: user.id,
         phone,
+        email,
         full_name: fullName,
         role: "Viewer",
       },
       { onConflict: "id" }
     )
-    .select("id, phone, full_name, role")
+    .select("id, phone, email, full_name, role")
     .single();
 
   if (insertErr) {

@@ -7,17 +7,18 @@ import {
   ArrowLeft,
   CheckCircle2,
   Loader2,
+  Mail,
   Phone,
   RefreshCw,
-  Shield,
   ShieldAlert,
   Siren,
   Sparkles,
-  Truck,
   UserCheck,
-  Zap,
 } from "lucide-react";
-import { DEMO_TEST_OTP, USE_DEMO_OTP } from "@/lib/auth-config";
+import {
+  FORCE_LOCAL_OTP_SIMULATION,
+  OTP_RESEND_COOLDOWN_SECONDS,
+} from "@/lib/auth-config";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
@@ -29,70 +30,59 @@ const COUNTRY_CODES = [
   { code: "+971", label: "UAE (+971)" },
 ];
 
-type AuthTab = "mobile" | "demo-roles";
-type AuthStep = "phone" | "otp" | "profile";
+type AuthChannel = "phone" | "email";
+type AuthStep = "input" | "otp" | "profile";
 
-export default function OperatorPhoneLoginPage() {
+export default function AegisFlowLoginPage() {
   const supabase = useRef(createClient()).current;
 
-  const [authTab, setAuthTab] = useState<AuthTab>("mobile");
-  const [step, setStep] = useState<AuthStep>("phone");
+  const [channel, setChannel] = useState<AuthChannel>("phone");
+  const [step, setStep] = useState<AuthStep>("input");
+
+  // Phone inputs
   const [countryCode, setCountryCode] = useState("+91");
   const [mobileNumber, setMobileNumber] = useState("");
-  const [formattedPhone, setFormattedPhone] = useState("");
-  const [demoOtpFallback, setDemoOtpFallback] = useState(USE_DEMO_OTP);
 
+  // Email input
+  const [emailInput, setEmailInput] = useState("");
+
+  // Active challenge target
+  const [targetIdentifier, setTargetIdentifier] = useState("");
+  const [isLocalSimulated, setIsLocalSimulated] = useState(false);
+
+  // 6-digit OTP state
   const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
   const [countdown, setCountdown] = useState(0);
 
+  // New Supabase user profile completion
   const [fullName, setFullName] = useState("");
-  const [demoOperatorLabel, setDemoOperatorLabel] = useState("");
+
+  // UI feedback
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [toastError, setToastError] = useState<string | null>(null);
-  const [info, setInfo] = useState<string | null>(null);
-  const [phoneEnabledLive, setPhoneEnabledLive] = useState<boolean | null>(null);
+  const [simToast, setSimToast] = useState<string | null>(null);
 
-  const showError = (msg: string) => {
-    setError(msg);
-    setToastError(msg);
-  };
-
+  // Only check profile if browser already holds a Supabase session in memory (avoids 401 console errors)
   useEffect(() => {
-    if (!toastError) return;
-    const t = setTimeout(() => setToastError(null), 5000);
-    return () => clearTimeout(t);
-  }, [toastError]);
-
-  useEffect(() => {
-    fetch("/api/auth/otp-guard")
-      .then((r) => r.json())
-      .then((d) => {
-        const enabled = Boolean(d?.phoneEnabled);
-        setPhoneEnabledLive(enabled);
-        if (USE_DEMO_OTP || !enabled) {
-          setDemoOtpFallback(true);
-        }
-      })
-      .catch(() => undefined);
-
-    fetch("/api/auth/profile")
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return res.json();
-      })
-      .then((profData) => {
-        if (!profData) return;
-        if (profData.needsProfile) {
-          setFormattedPhone(profData.phone ?? "");
-          setStep("profile");
-        } else if (profData.profile) {
-          window.location.assign("/");
-        }
-      })
-      .catch(() => undefined);
-  }, []);
+    let mounted = true;
+    supabase.auth.getSession().then(async ({ data: { session } }) => {
+      if (!mounted || !session) return;
+      const profRes = await fetch("/api/auth/profile");
+      if (!mounted || !profRes.ok) return;
+      const profData = await profRes.json();
+      if (profData.needsProfile) {
+        setTargetIdentifier(session.user.phone || session.user.email || "");
+        setChannel(session.user.email && !session.user.phone ? "email" : "phone");
+        setStep("profile");
+      } else if (profData.profile) {
+        window.location.assign("/");
+      }
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [supabase]);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -102,96 +92,145 @@ export default function OperatorPhoneLoginPage() {
     return () => clearInterval(t);
   }, [countdown]);
 
-  const validatePhone = (): string | null => {
-    const cleaned = mobileNumber.replace(/\D/g, "");
-    if (countryCode === "+91") {
-      if (!/^[6-9]\d{9}$/.test(cleaned)) {
-        showError(
-          "Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9."
-        );
+  const validateTarget = (): { ch: AuthChannel; id: string } | null => {
+    if (channel === "phone") {
+      const cleaned = mobileNumber.replace(/\D/g, "");
+      if (countryCode === "+91") {
+        if (!/^[6-9]\d{9}$/.test(cleaned)) {
+          setError(
+            "Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9."
+          );
+          return null;
+        }
+      } else if (cleaned.length < 7 || cleaned.length > 14) {
+        setError("Enter a valid mobile number (7–14 digits).");
         return null;
       }
-    } else if (cleaned.length < 7 || cleaned.length > 14) {
-      showError("Please enter a valid mobile number (7–14 digits).");
+      return { ch: "phone", id: `${countryCode}${cleaned}` };
+    }
+
+    const email = emailInput.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setError("Please enter a valid email address.");
       return null;
     }
-    return `${countryCode}${cleaned}`;
+    return { ch: "email", id: email };
   };
 
-  const activateDemoOtpStep = (phoneE164: string) => {
-    setDemoOtpFallback(true);
-    setFormattedPhone(phoneE164);
-    setOtpDigits(DEMO_TEST_OTP.split(""));
-    setCountdown(60);
+  const enterLocalSimulatedOtp = async (
+    ch: AuthChannel,
+    identifier: string,
+    providerReason: string
+  ): Promise<boolean> => {
+    const res = await fetch("/api/auth/local-otp", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel: ch, identifier }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      setError(err.error || "Unable to generate simulated OTP.");
+      return false;
+    }
+    const data = await res.json();
+    setIsLocalSimulated(true);
+    setTargetIdentifier(identifier);
+    setOtpDigits(["", "", "", "", "", ""]);
+    setCountdown(OTP_RESEND_COOLDOWN_SECONDS);
     setStep("otp");
-    setInfo(
-      `Demo OTP Fallback active for ${phoneE164}. Auto-filled test OTP ${DEMO_TEST_OTP}.`
+    setSimToast(
+      `${providerReason} — Simulated OTP sent to ${identifier}: ${data.simulatedOtp}`
     );
+    setTimeout(() => otpRefs.current[0]?.focus(), 80);
+    return true;
   };
 
-  const sendOtpRequest = async (phoneE164: string) => {
+  const sendOtp = async (ch: AuthChannel, identifier: string) => {
     setError(null);
-    setToastError(null);
-    setInfo(null);
+    setSimToast(null);
     setLoading(true);
     try {
+      const guardBody = ch === "phone" ? { phone: identifier } : { email: identifier };
       const guardRes = await fetch("/api/auth/otp-guard", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: phoneE164 }),
+        body: JSON.stringify(guardBody),
       });
       if (!guardRes.ok) {
-        const guardErr = await guardRes.json().catch(() => ({}));
-        showError(guardErr.error || "Rate limit exceeded. Please wait.");
-        return false;
+        const gErr = await guardRes.json().catch(() => ({}));
+        setError(gErr.error || "Invalid mobile number or email address.");
+        return;
       }
 
-      // Direct Demo OTP path when USE_DEMO_OTP = true
-      if (USE_DEMO_OTP) {
-        activateDemoOtpStep(phoneE164);
-        return true;
+      if (FORCE_LOCAL_OTP_SIMULATION) {
+        await enterLocalSimulatedOtp(
+          ch,
+          identifier,
+          ch === "phone"
+            ? "Local OTP Simulation Mode"
+            : "Local Email OTP Simulation Mode"
+        );
+        return;
       }
 
-      // Live Supabase Phone Auth (when USE_DEMO_OTP = false)
-      const { error: otpErr } = await supabase.auth.signInWithOtp({
-        phone: phoneE164,
-      });
+      // Attempt real Supabase Auth OTP delivery
+      const otpResult =
+        ch === "phone"
+          ? await supabase.auth.signInWithOtp({ phone: identifier })
+          : await supabase.auth.signInWithOtp({
+              email: identifier,
+              options: { shouldCreateUser: true },
+            });
 
-      if (otpErr) {
-        const msg = otpErr.message.toLowerCase();
-        const isUnsupported =
+      if (otpResult.error) {
+        const msg = otpResult.error.message.toLowerCase();
+        const isProviderUnconfigured =
           msg.includes("unsupported") ||
           msg.includes("provider") ||
           msg.includes("disabled") ||
-          msg.includes("sms");
+          msg.includes("smtp") ||
+          msg.includes("rate limit") ||
+          msg.includes("sms") ||
+          msg.includes("not authorized") ||
+          msg.includes("invalid");
 
-        if (isUnsupported) {
-          activateDemoOtpStep(phoneE164);
-          return true;
+        if (isProviderUnconfigured) {
+          const reason =
+            ch === "phone"
+              ? "SMS Provider not configured in Supabase yet"
+              : "Email/SMTP provider limit or unconfigured in Supabase";
+          await enterLocalSimulatedOtp(ch, identifier, reason);
+          return;
         }
 
-        showError(otpErr.message);
-        return false;
+        setError(otpResult.error.message);
+        return;
       }
 
-      setDemoOtpFallback(false);
-      setFormattedPhone(phoneE164);
+      // Real OTP sent by Supabase
+      setIsLocalSimulated(false);
+      setTargetIdentifier(identifier);
       setOtpDigits(["", "", "", "", "", ""]);
-      setCountdown(60);
+      setCountdown(OTP_RESEND_COOLDOWN_SECONDS);
       setStep("otp");
-      setInfo(`A 6-digit SMS verification code was sent to ${phoneE164}.`);
       setTimeout(() => otpRefs.current[0]?.focus(), 80);
-      return true;
+    } catch {
+      await enterLocalSimulatedOtp(
+        ch,
+        identifier,
+        "Supabase Auth unreachable"
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  const handleContinue = async (e: React.FormEvent) => {
+  const handleSendOtpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const phoneE164 = validatePhone();
-    if (!phoneE164) return;
-    await sendOtpRequest(phoneE164);
+    const valid = validateTarget();
+    if (!valid) return;
+    await sendOtp(valid.ch, valid.id);
   };
 
   const handleOtpChange = (index: number, val: string) => {
@@ -238,63 +277,57 @@ export default function OperatorPhoneLoginPage() {
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setToastError(null);
 
-    // Read both React state AND live DOM input refs to prevent stale controlled-input mismatches
-    const syncedDigits = [0, 1, 2, 3, 4, 5].map((i) => {
+    const synced = [0, 1, 2, 3, 4, 5].map((i) => {
       const refVal = otpRefs.current[i]?.value?.replace(/\D/g, "").slice(-1) ?? "";
       return otpDigits[i] || refVal;
     });
-    const enteredOTP = syncedDigits.join("");
-    if (enteredOTP !== otpDigits.join("")) {
-      setOtpDigits(syncedDigits);
-    }
+    const enteredOtp = synced.join("");
 
-    if (enteredOTP.length !== 6) {
-      showError("Please enter all 6 digits of your verification code.");
+    if (enteredOtp.length !== 6) {
+      setError("Please enter all 6 digits of your verification code.");
       return;
     }
 
-    const isDemoActive = USE_DEMO_OTP || demoOtpFallback || phoneEnabledLive === false;
-
     setLoading(true);
     try {
-      if (isDemoActive) {
-        if (enteredOTP !== DEMO_TEST_OTP) {
-          showError(`Invalid Demo OTP "${enteredOTP}". Enter ${DEMO_TEST_OTP} to sign in.`);
-          return;
-        }
-
-        const res = await fetch("/api/auth/demo-login", {
-          method: "POST",
+      if (isLocalSimulated) {
+        const res = await fetch("/api/auth/local-otp", {
+          method: "PUT",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            mode: "otp",
-            phone: formattedPhone || `${countryCode}${mobileNumber.replace(/\D/g, "")}`,
-            otp: enteredOTP,
+            identifier: targetIdentifier,
+            otp: enteredOtp,
           }),
         });
-
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          showError(err.error || "Demo OTP verification failed.");
+          setError(err.error || "Invalid or expired OTP code.");
           return;
         }
-
         window.location.assign("/");
         return;
       }
 
-      // Live Supabase SMS verification (when USE_DEMO_OTP = false & Twilio configured)
-      const { data, error: verifyErr } = await supabase.auth.verifyOtp({
-        phone: formattedPhone,
-        token: enteredOTP,
-        type: "sms",
-      });
+      // Live Supabase OTP verification
+      const verifyResult =
+        channel === "phone"
+          ? await supabase.auth.verifyOtp({
+              phone: targetIdentifier,
+              token: enteredOtp,
+              type: "sms",
+            })
+          : await supabase.auth.verifyOtp({
+              email: targetIdentifier,
+              token: enteredOtp,
+              type: "email",
+            });
 
-      if (verifyErr || !data.session) {
-        showError(verifyErr?.message || "Invalid or expired OTP code.");
+      if (verifyResult.error || !verifyResult.data.session) {
+        setError(
+          verifyResult.error?.message || "Invalid or expired OTP code."
+        );
         return;
       }
 
@@ -308,10 +341,6 @@ export default function OperatorPhoneLoginPage() {
       }
 
       window.location.assign("/");
-    } catch (err) {
-      showError(
-        err instanceof Error ? err.message : "Network error while verifying OTP."
-      );
     } finally {
       setLoading(false);
     }
@@ -321,7 +350,7 @@ export default function OperatorPhoneLoginPage() {
     e.preventDefault();
     setError(null);
     if (fullName.trim().length < 2) {
-      showError("Please enter your full name (minimum 2 characters).");
+      setError("Please enter your full name (minimum 2 characters).");
       return;
     }
 
@@ -333,12 +362,13 @@ export default function OperatorPhoneLoginPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           fullName: fullName.trim(),
-          phone: formattedPhone,
+          phone: channel === "phone" ? targetIdentifier : undefined,
+          email: channel === "email" ? targetIdentifier : undefined,
         }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        showError(err.error || "Unable to save operator profile.");
+        setError(err.error || "Unable to save operator profile.");
         return;
       }
       window.location.assign("/");
@@ -346,124 +376,49 @@ export default function OperatorPhoneLoginPage() {
       setLoading(false);
     }
   };
-
-  const handleQuickDemoRole = async (
-    roleKey: "commander" | "logistics" | "responder"
-  ) => {
-    setError(null);
-    setToastError(null);
-    setLoading(true);
-    try {
-      const res = await fetch("/api/auth/demo-login", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "role",
-          roleKey,
-          label: demoOperatorLabel.trim() || undefined,
-        }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showError(err.error || "Quick access login failed.");
-        return;
-      }
-      window.location.assign("/");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const demoRoleCards: Array<{
-    key: "commander" | "logistics" | "responder";
-    title: string;
-    clearance: string;
-    desc: string;
-    icon: React.ReactNode;
-    accent: string;
-  }> = [
-    {
-      key: "commander",
-      title: "Commander",
-      clearance: "Administrator",
-      desc: "Full crisis control, HITL approvals, scenario switches & dispatches",
-      icon: <Shield className="h-4 w-4 text-cyan-300" />,
-      accent: "border-cyan-500/35 hover:border-cyan-400 bg-cyan-500/10",
-    },
-    {
-      key: "logistics",
-      title: "Logistics Coordinator",
-      clearance: "Logistics Manager",
-      desc: "Supply allocation, route planning, warehouse & fleet dispatches",
-      icon: <Truck className="h-4 w-4 text-emerald-300" />,
-      accent: "border-emerald-500/35 hover:border-emerald-400 bg-emerald-500/10",
-    },
-    {
-      key: "responder",
-      title: "Field Responder",
-      clearance: "Emergency Operator",
-      desc: "Live hazard reporting, GPS tracking, HITL & telemetry operations",
-      icon: <Zap className="h-4 w-4 text-amber-300" />,
-      accent: "border-amber-500/35 hover:border-amber-400 bg-amber-500/10",
-    },
-  ];
 
   return (
     <div className="min-h-screen w-full bg-[#070B14] relative overflow-hidden flex items-center justify-center p-4">
       <div className="pointer-events-none absolute -top-40 -left-40 h-96 w-96 rounded-full bg-cyan-500/10 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-40 -right-40 h-96 w-96 rounded-full bg-indigo-500/15 blur-3xl" />
 
-      {/* Floating Error Toast */}
-      {toastError && (
-        <div className="fixed top-4 right-4 z-50 max-w-sm rounded-xl border border-rose-500/50 bg-[#180E16]/95 backdrop-blur-md px-4 py-3 text-xs text-rose-200 shadow-2xl flex items-start gap-2.5">
-          <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
-          <div className="flex-1">{toastError}</div>
+      {/* Simulated OTP Toast Notification Banner */}
+      {simToast && (
+        <div className="fixed top-4 right-4 left-4 sm:left-auto sm:max-w-md z-50 rounded-xl border border-amber-400/50 bg-[#141A2B]/95 backdrop-blur-md px-4 py-3 text-xs text-amber-100 shadow-2xl flex items-start gap-2.5">
+          <Sparkles className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+          <div className="flex-1 leading-relaxed">{simToast}</div>
         </div>
       )}
 
       <div className="w-full max-w-md space-y-4 relative z-10">
         <div className="rounded-2xl border border-slate-700/60 bg-[#0D1425]/85 backdrop-blur-xl p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.65)] space-y-5">
-          {/* Brand Header */}
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="h-11 w-11 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-[0_0_24px_rgba(6,182,212,0.4)] shrink-0">
-                <ShieldAlert className="h-6 w-6 text-white" />
-              </div>
-              <div>
-                <h1 className="text-sm font-bold tracking-tight text-white">
-                  EMERGENCY OPERATIONS CENTRE
-                </h1>
-                <p className="text-[11px] text-cyan-300/90 font-mono">
-                  RescueNet / AEGIS-FLOW Access
-                </p>
-              </div>
+          {/* Header */}
+          <div className="flex items-center gap-3">
+            <div className="h-11 w-11 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-[0_0_24px_rgba(6,182,212,0.4)] shrink-0">
+              <ShieldAlert className="h-6 w-6 text-white" />
             </div>
-
-            <span
-              className={cn(
-                "px-2 py-0.5 rounded-full text-[10px] font-mono border shrink-0",
-                !USE_DEMO_OTP && phoneEnabledLive
-                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                  : "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
-              )}
-            >
-              {!USE_DEMO_OTP && phoneEnabledLive ? "LIVE SMS" : "DEMO OTP"}
-            </span>
+            <div>
+              <h1 className="text-sm font-bold tracking-tight text-white">
+                EMERGENCY OPERATIONS CENTRE
+              </h1>
+              <p className="text-[11px] text-cyan-300/90 font-mono">
+                RescueNet / AEGIS-FLOW Access
+              </p>
+            </div>
           </div>
 
-          {/* Auth Mode Switcher */}
-          {step === "phone" && (
+          {/* Two Authentication Tabs: Mobile OTP & Email OTP */}
+          {step === "input" && (
             <div className="grid grid-cols-2 gap-1 bg-[#080D1A] border border-slate-800 rounded-xl p-1">
               <button
                 type="button"
                 onClick={() => {
-                  setAuthTab("mobile");
+                  setChannel("phone");
                   setError(null);
                 }}
                 className={cn(
                   "py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5",
-                  authTab === "mobile"
+                  channel === "phone"
                     ? "bg-gradient-to-r from-cyan-500/25 to-blue-600/25 text-white border border-cyan-500/40"
                     : "text-slate-400 hover:text-slate-200"
                 )}
@@ -474,90 +429,116 @@ export default function OperatorPhoneLoginPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setAuthTab("demo-roles");
+                  setChannel("email");
                   setError(null);
                 }}
                 className={cn(
                   "py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5",
-                  authTab === "demo-roles"
+                  channel === "email"
                     ? "bg-gradient-to-r from-cyan-500/25 to-blue-600/25 text-white border border-cyan-500/40"
                     : "text-slate-400 hover:text-slate-200"
                 )}
               >
-                <Sparkles className="h-3.5 w-3.5 text-cyan-400" />
-                Quick Demo Role
+                <Mail className="h-3.5 w-3.5 text-cyan-400" />
+                Email OTP
               </button>
             </div>
           )}
 
           {error && (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300">
-              {error}
+            <div className="rounded-xl border border-rose-500/45 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{error}</span>
             </div>
           )}
 
-          {info && !error && (
-            <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2.5 text-xs text-cyan-200">
-              {info}
-            </div>
-          )}
-
-          {/* TAB 1: MOBILE NUMBER + OTP FLOW */}
-          {authTab === "mobile" && step === "phone" && (
-            <form onSubmit={handleContinue} className="space-y-4">
-              <div>
-                <h2 className="text-sm font-semibold text-white">
-                  Mobile Number Sign In
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  {!USE_DEMO_OTP && phoneEnabledLive
-                    ? "Receives a real 6-digit SMS code via Supabase."
-                    : `Demo Fallback active — any valid mobile works with OTP ${DEMO_TEST_OTP}.`}
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
-                    Country Code
-                  </label>
-                  <select
-                    value={countryCode}
-                    onChange={(e) => setCountryCode(e.target.value)}
-                    className="w-full bg-[#080D1A] border border-slate-700/80 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-400"
-                  >
-                    {COUNTRY_CODES.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
-                    Mobile Number
-                  </label>
-                  <div className="flex items-center bg-[#080D1A] border border-slate-700/80 rounded-xl overflow-hidden focus-within:border-cyan-400">
-                    <span className="px-3 py-2.5 text-sm font-mono text-cyan-300 bg-slate-900/70 border-r border-slate-800">
-                      {countryCode}
-                    </span>
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      autoComplete="tel-national"
-                      value={mobileNumber}
-                      onChange={(e) =>
-                        setMobileNumber(e.target.value.replace(/[^\d\s-]/g, ""))
-                      }
-                      placeholder={countryCode === "+91" ? "98765 43210" : "Phone number"}
-                      className="flex-1 bg-transparent px-3 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none"
-                      required
-                    />
-                    <Phone className="h-4 w-4 text-slate-500 mr-3" />
+          {/* STEP 1: MOBILE OR EMAIL INPUT */}
+          {step === "input" && (
+            <form onSubmit={handleSendOtpSubmit} className="space-y-4">
+              {channel === "phone" ? (
+                <>
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      Mobile Number OTP Login
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Enter any valid mobile number to receive a 6-digit SMS OTP.
+                    </p>
                   </div>
-                </div>
-              </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+                        Country Code
+                      </label>
+                      <select
+                        value={countryCode}
+                        onChange={(e) => setCountryCode(e.target.value)}
+                        className="w-full bg-[#080D1A] border border-slate-700/80 rounded-xl px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-400"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+                        Mobile Number
+                      </label>
+                      <div className="flex items-center bg-[#080D1A] border border-slate-700/80 rounded-xl overflow-hidden focus-within:border-cyan-400">
+                        <span className="px-3 py-2.5 text-sm font-mono text-cyan-300 bg-slate-900/70 border-r border-slate-800">
+                          {countryCode}
+                        </span>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          autoComplete="tel-national"
+                          value={mobileNumber}
+                          onChange={(e) =>
+                            setMobileNumber(e.target.value.replace(/[^\d\s-]/g, ""))
+                          }
+                          placeholder={countryCode === "+91" ? "98765 43210" : "Phone number"}
+                          className="flex-1 bg-transparent px-3 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 focus:outline-none"
+                          required
+                        />
+                        <Phone className="h-4 w-4 text-slate-500 mr-3" />
+                      </div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <h2 className="text-sm font-semibold text-white">
+                      Email OTP Login
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Enter your email address to receive a 6-digit verification code.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-mono uppercase tracking-wider text-slate-400 mb-1.5">
+                      Email Address
+                    </label>
+                    <div className="flex items-center bg-[#080D1A] border border-slate-700/80 rounded-xl overflow-hidden focus-within:border-cyan-400">
+                      <input
+                        type="email"
+                        autoComplete="email"
+                        value={emailInput}
+                        onChange={(e) => setEmailInput(e.target.value)}
+                        placeholder="operator@domain.com"
+                        className="flex-1 bg-transparent px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                        required
+                      />
+                      <Mail className="h-4 w-4 text-slate-500 mr-3" />
+                    </div>
+                  </div>
+                </>
+              )}
 
               <button
                 type="submit"
@@ -569,98 +550,36 @@ export default function OperatorPhoneLoginPage() {
                     <Loader2 className="h-4 w-4 animate-spin" /> Sending OTP...
                   </>
                 ) : (
-                  "Continue"
+                  "Send OTP"
                 )}
               </button>
             </form>
           )}
 
-          {/* TAB 2: QUICK DEMO ROLE ACCESS */}
-          {authTab === "demo-roles" && step === "phone" && (
-            <div className="space-y-3.5">
-              <div>
-                <h2 className="text-sm font-semibold text-white">
-                  Demo / Quick Access by Role
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Instant one-click access for local testing and live demonstrations.
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1">
-                  Operator Name or Email (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={demoOperatorLabel}
-                  onChange={(e) => setDemoOperatorLabel(e.target.value)}
-                  placeholder="e.g., Tharun or ops@rescuenet.local"
-                  className="w-full bg-[#080D1A] border border-slate-700/80 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                />
-              </div>
-
-              <div className="space-y-2">
-                {demoRoleCards.map((card) => (
-                  <button
-                    key={card.key}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleQuickDemoRole(card.key)}
-                    className={cn(
-                      "w-full text-left rounded-xl border p-3 transition flex items-start gap-3",
-                      card.accent
-                    )}
-                  >
-                    <div className="p-2 rounded-lg bg-[#080D1A]/80 border border-slate-700/60 shrink-0 mt-0.5">
-                      {card.icon}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-white">
-                          {card.title}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-300">
-                          {card.clearance}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-300/85 mt-0.5 leading-snug">
-                        {card.desc}
-                      </p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* STEP 2: SEPARATE 6-DIGIT OTP VERIFICATION SCREEN */}
+          {/* STEP 2: 6-DIGIT OTP VERIFICATION SCREEN */}
           {step === "otp" && (
             <form onSubmit={handleVerifyOtp} className="space-y-5">
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h2 className="text-sm font-semibold text-white">
-                    Enter 6-Digit Verification Code
+                    Verify 6-Digit Code
                   </h2>
                   <button
                     type="button"
                     onClick={() => {
-                      setStep("phone");
+                      setStep("input");
                       setError(null);
-                      setInfo(null);
+                      setSimToast(null);
                     }}
-                    className="flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300"
+                    className="flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300 shrink-0"
                   >
-                    <ArrowLeft className="h-3 w-3" /> Change Mobile Number
+                    <ArrowLeft className="h-3 w-3" />{" "}
+                    {channel === "phone" ? "Change Number" : "Change Email"}
                   </button>
                 </div>
-                <p className="text-xs text-slate-400 mt-1">
-                  Verifying <span className="font-mono text-white">{formattedPhone}</span>
-                  {(USE_DEMO_OTP || demoOtpFallback) && (
-                    <span className="ml-2 text-cyan-300 font-mono">
-                      (Test OTP: {DEMO_TEST_OTP})
-                    </span>
-                  )}
+                <p className="text-xs text-slate-400 mt-1 break-all">
+                  Enter the 6-digit code sent to{" "}
+                  <span className="font-mono text-white">{targetIdentifier}</span>
                 </p>
               </div>
 
@@ -714,7 +633,7 @@ export default function OperatorPhoneLoginPage() {
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => sendOtpRequest(formattedPhone)}
+                    onClick={() => sendOtp(channel, targetIdentifier)}
                     className="flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-medium"
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Resend OTP
@@ -724,20 +643,19 @@ export default function OperatorPhoneLoginPage() {
             </form>
           )}
 
-          {/* STEP 3: NEW USER FULL NAME REGISTRATION */}
+          {/* STEP 3: NEW SUPABASE USER PROFILE COMPLETION */}
           {step === "profile" && (
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="flex items-center gap-2 text-emerald-400 text-xs font-mono">
                 <UserCheck className="h-4 w-4" />
-                Mobile Verified: {formattedPhone}
+                Verified: {targetIdentifier}
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-white">
                   Complete Operator Profile
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Enter your full name to register your account. New accounts start with{" "}
-                  <b className="text-slate-200">Viewer</b> clearance.
+                  Enter your full name to register your operator profile.
                 </p>
               </div>
 
