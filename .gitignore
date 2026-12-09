@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js build & cache
+.next/
+out/
+build/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# SQLite local database
+prisma/dev.db
+prisma/dev.db-journal
+prisma/*.db
+
+# TypeScript / Debug
+tsconfig.tsbuildinfo
+npm-debug.log*
+.DS_Store

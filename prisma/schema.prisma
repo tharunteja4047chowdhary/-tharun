@@ -1,0 +1,151 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model SimulationState {
+  id                  String   @id @default("singleton")
+  scenarioKey         String   @default("coastal-cyclone")
+  scenarioName        String   @default("Scenario 1: Coastal Cyclone & Flash Flooding")
+  locationName        String   @default("San Francisco Bayfront")
+  centerLat           Float    @default(37.766)
+  centerLng           Float    @default(-122.435)
+  isRunning           Boolean  @default(true)
+  speedMultiplier     Int      @default(1)
+  tickCount           Int      @default(0)
+  blockedRoutesAvoided Int     @default(3)
+  autonomousReroutes  Int      @default(2)
+  deliveriesCompleted Int      @default(4)
+  avgEtaMinutes       Float    @default(18.5)
+  geminiEnabled       Boolean  @default(false)
+  updatedAt           DateTime @updatedAt
+}
+
+model Supplier {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  type         String   // WAREHOUSE | MEDICAL_HUB | FUEL_DEPOT | REGIONAL_PORT
+  lat          Float
+  lng          Float
+  waterStock   Int      @default(0)
+  medicalStock Int      @default(0)
+  foodStock    Int      @default(0)
+  shelterStock Int      @default(0)
+  fuelStock    Int      @default(0)
+  leadTimeMin  Int      @default(10)
+  status       String   @default("OPERATIONAL") // OPERATIONAL | CONSTRAINED | OFFLINE
+  dispatches   DispatchOrder[]
+}
+
+model ReliefZone {
+  id                 String   @id @default(cuid())
+  code               String   @unique
+  name               String
+  type               String   // SHELTER | HOSPITAL | EVAC_CAMP
+  lat                Float
+  lng                Float
+  population         Int
+  vulnerableCount    Int
+  urgency            String   @default("MODERATE") // LOW | MODERATE | HIGH | CRITICAL
+  timeToDepletionMin Int      @default(120)
+  waterNeed          Int      @default(0)
+  medicalNeed        Int      @default(0)
+  foodNeed           Int      @default(0)
+  shelterNeed        Int      @default(0)
+  fuelNeed           Int      @default(0)
+  waterDelivered     Int      @default(0)
+  medicalDelivered   Int      @default(0)
+  foodDelivered      Int      @default(0)
+  shelterDelivered   Int      @default(0)
+  fuelDelivered      Int      @default(0)
+  dispatches         DispatchOrder[]
+}
+
+model Vehicle {
+  id                String   @id @default(cuid())
+  callsign          String   @unique
+  name              String
+  type              String   // HEAVY_TRUCK | ALL_TERRAIN_4X4 | MEDICAL_DRONE | RESCUE_BOAT
+  status            String   @default("IDLE") // IDLE | EN_ROUTE | REROUTING | DELIVERED | DISABLED
+  lat               Float
+  lng               Float
+  fuelPct           Float    @default(100)
+  speedKmh          Float    @default(55)
+  capacityUnits     Int      @default(1000)
+  driverName        String
+  activeOrderId     String?
+  cargoSummary      String   @default("Standby")
+  routeJson         String   @default("[]")
+  originalRouteJson String   @default("[]")
+  waypointIndex     Int      @default(0)
+  segmentProgress   Float    @default(0)
+  etaMinutes        Float    @default(0)
+  rerouteCount      Int      @default(0)
+  rerouteHistoryJson String  @default("[]")
+  dispatches        DispatchOrder[]
+}
+
+model HazardZone {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  type         String   // FLASH_FLOOD | BRIDGE_COLLAPSE | SEISMIC_RUPTURE | ROAD_CLOSURE | CYCLONE_SURGE
+  severity     String   // LOW | MODERATE | CRITICAL
+  polygonJson  String   // Array of { lat, lng }
+  centerLat    Float
+  centerLng    Float
+  radiusMeters Int      @default(650)
+  waterDepthM  Float    @default(0)
+  active       Boolean  @default(true)
+  detectedBy   String   @default("SENTINEL")
+  createdAt    DateTime @default(now())
+}
+
+model DispatchOrder {
+  id            String     @id @default(cuid())
+  orderCode     String     @unique
+  supplierId    String
+  reliefZoneId  String
+  vehicleId     String?
+  resourceType  String     // WATER | MEDICAL | FOOD | SHELTER | FUEL
+  quantity      Int
+  priorityScore Float      @default(50)
+  status        String     @default("APPROVED") // PENDING_HITL | APPROVED | IN_TRANSIT | REROUTED | DELIVERED | OVERRIDDEN
+  hitlRequired  Boolean    @default(false)
+  hitlReason    String?
+  hitlDecision  String?
+  createdAt     DateTime   @default(now())
+  deliveredAt   DateTime?
+  supplier      Supplier   @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  reliefZone    ReliefZone @relation(fields: [reliefZoneId], references: [id], onDelete: Cascade)
+  vehicle       Vehicle?   @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+}
+
+model AgentLog {
+  id           String   @id @default(cuid())
+  fromAgent    String   // SENTINEL | SCOUT | PATHFINDER | FLEET | COMMANDER | OPERATOR
+  toAgent      String   // SENTINEL | SCOUT | PATHFINDER | FLEET | COMMANDER | NETWORK
+  eventType    String
+  severity     String   // INFO | WARN | CRITICAL | SUCCESS
+  message      String
+  reasoning    String?
+  aiPowered    Boolean  @default(false)
+  metadataJson String   @default("{}")
+  createdAt    DateTime @default(now())
+}
+
+model TelemetrySnapshot {
+  id            String   @id @default(cuid())
+  tick          Int
+  unmetDemand   Int
+  fulfilledUnits Int
+  activeFleet   Int
+  avgEta        Float
+  reroutesSaved Int
+  createdAt     DateTime @default(now())
+}
