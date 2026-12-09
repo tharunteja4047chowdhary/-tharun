@@ -20,12 +20,14 @@ const FullPageMapWorkspace = dynamic(
 export default function DedicatedMapPage() {
   const {
     snapshot,
+    operatorProfile,
     busyAction,
     locationError,
     resetDemo,
     useGpsLocation,
     searchLocation,
     createManualDispatch,
+    logout,
   } = useCommandCenter();
 
   if (!snapshot) {
@@ -43,8 +45,10 @@ export default function DedicatedMapPage() {
     <div className="h-screen w-screen overflow-hidden flex bg-[#090D16] text-slate-100">
       <SidebarNav
         snapshot={snapshot}
+        operatorProfile={operatorProfile}
         busyAction={busyAction}
         onResetDemo={resetDemo}
+        onLogout={logout}
       />
       <FullPageMapWorkspace
         snapshot={snapshot}

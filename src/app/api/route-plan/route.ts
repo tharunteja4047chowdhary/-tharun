@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorizedOperator } from "@/lib/auth-guard";
 import { haversineKm, routeDistanceKm, routeIntersectsPolygon } from "@/lib/geo";
 import { prisma } from "@/lib/prisma";
 import { computeSafeRoute } from "@/lib/routing";
@@ -7,6 +8,9 @@ import { HazardZoneDTO, LatLng } from "@/lib/types";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthorizedOperator();
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
     const { startId, destinationId, vehicleType = "HEAVY_TRUCK" } = body;

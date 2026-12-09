@@ -44,9 +44,12 @@ const VALID_SECTIONS: NavSection[] = [
 export default function AegisFlowPage() {
   const {
     snapshot,
+    operatorProfile,
     sseConnected,
     busyAction,
     locationError,
+    actionError,
+    clearActionError,
     toggleRun,
     setSpeed,
     stepTick,
@@ -57,6 +60,7 @@ export default function AegisFlowPage() {
     createManualDispatch,
     useGpsLocation,
     searchLocation,
+    logout,
   } = useCommandCenter();
 
   const [activeSection, setActiveSection] = useState<NavSection>("dashboard");
@@ -95,14 +99,24 @@ export default function AegisFlowPage() {
       {/* Persistent Left Navigation Sidebar */}
       <SidebarNav
         snapshot={snapshot}
+        operatorProfile={operatorProfile}
         activeSection={activeSection}
         busyAction={busyAction}
         onSelectSection={setActiveSection}
         onResetDemo={resetDemo}
+        onLogout={logout}
       />
 
       {/* Right Main Operations Shell */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden p-4 gap-3 bg-[#090D16]">
+        {actionError && (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs text-rose-200 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button onClick={clearActionError} className="text-rose-300 hover:text-white font-mono">
+              ✕
+            </button>
+          </div>
+        )}
         <OperationsHeader
           snapshot={snapshot}
           sseConnected={sseConnected}

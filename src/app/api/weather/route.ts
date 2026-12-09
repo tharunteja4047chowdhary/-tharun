@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorizedOperator } from "@/lib/auth-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,9 @@ function describeWeatherCode(code: number): string {
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAuthorizedOperator();
+  if (!auth.ok) return auth.response;
+
   const { searchParams } = new URL(req.url);
   const lat = Number(searchParams.get("lat") ?? 13.0827);
   const lng = Number(searchParams.get("lng") ?? 80.2707);

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAuthorizedOperator } from "@/lib/auth-guard";
 import { ChaosType, injectChaosEvent } from "@/lib/engine";
 
 export const dynamic = "force-dynamic";
@@ -11,6 +12,12 @@ const ALLOWED_CHAOS: ChaosType[] = [
 ];
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthorizedOperator([
+    "Administrator",
+    "Emergency Operator",
+  ]);
+  if (!auth.ok) return auth.response;
+
   try {
     const body = await req.json();
     const chaosType = body.chaosType as ChaosType;

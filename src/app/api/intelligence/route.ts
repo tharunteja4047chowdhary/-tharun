@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import dns from "node:dns";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { requireAuthorizedOperator } from "@/lib/auth-guard";
 import { haversineKm } from "@/lib/geo";
 import { prisma } from "@/lib/prisma";
 
@@ -22,6 +23,9 @@ export interface IntelligenceRecommendation {
 }
 
 export async function POST() {
+  const auth = await requireAuthorizedOperator();
+  if (!auth.ok) return auth.response;
+
   const [sim, zones, suppliers, vehicles, hazards] = await Promise.all([
     prisma.simulationState.findUnique({ where: { id: "singleton" } }),
     prisma.reliefZone.findMany(),

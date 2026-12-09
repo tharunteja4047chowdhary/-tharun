@@ -1,3 +1,4 @@
+import { requireAuthorizedOperator } from "@/lib/auth-guard";
 import {
   ensureSimulationLoopStarted,
   getCommandCenterSnapshot,
@@ -8,6 +9,9 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET() {
+  const auth = await requireAuthorizedOperator();
+  if (!auth.ok) return auth.response;
+
   ensureSimulationLoopStarted();
   const encoder = new TextEncoder();
 
