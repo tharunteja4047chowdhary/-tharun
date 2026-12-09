@@ -2,8 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Loader2,
@@ -17,6 +17,7 @@ import {
   UserCheck,
   Zap,
 } from "lucide-react";
+import { DEMO_TEST_OTP, USE_DEMO_OTP } from "@/lib/auth-config";
 import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
@@ -32,7 +33,6 @@ type AuthTab = "mobile" | "demo-roles";
 type AuthStep = "phone" | "otp" | "profile";
 
 export default function OperatorPhoneLoginPage() {
-  const router = useRouter();
   const supabase = useRef(createClient()).current;
 
   const [authTab, setAuthTab] = useState<AuthTab>("mobile");
@@ -40,7 +40,7 @@ export default function OperatorPhoneLoginPage() {
   const [countryCode, setCountryCode] = useState("+91");
   const [mobileNumber, setMobileNumber] = useState("");
   const [formattedPhone, setFormattedPhone] = useState("");
-  const [demoOtpFallback, setDemoOtpFallback] = useState(false);
+  const [demoOtpFallback, setDemoOtpFallback] = useState(USE_DEMO_OTP);
 
   const [otpDigits, setOtpDigits] = useState<string[]>(["", "", "", "", "", ""]);
   const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
@@ -50,8 +50,20 @@ export default function OperatorPhoneLoginPage() {
   const [demoOperatorLabel, setDemoOperatorLabel] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [toastError, setToastError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [phoneEnabledLive, setPhoneEnabledLive] = useState<boolean | null>(null);
+
+  const showError = (msg: string) => {
+    setError(msg);
+    setToastError(msg);
+  };
+
+  useEffect(() => {
+    if (!toastError) return;
+    const t = setTimeout(() => setToastError(null), 5000);
+    return () => clearTimeout(t);
+  }, [toastError]);
 
   useEffect(() => {
     fetch("/api/auth/otp-guard")
@@ -59,7 +71,7 @@ export default function OperatorPhoneLoginPage() {
       .then((d) => {
         const enabled = Boolean(d?.phoneEnabled);
         setPhoneEnabledLive(enabled);
-        if (!enabled) {
+        if (USE_DEMO_OTP || !enabled) {
           setDemoOtpFallback(true);
         }
       })
@@ -76,11 +88,11 @@ export default function OperatorPhoneLoginPage() {
           setFormattedPhone(profData.phone ?? "");
           setStep("profile");
         } else if (profData.profile) {
-          router.replace("/");
+          window.location.assign("/");
         }
       })
       .catch(() => undefined);
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -94,20 +106,32 @@ export default function OperatorPhoneLoginPage() {
     const cleaned = mobileNumber.replace(/\D/g, "");
     if (countryCode === "+91") {
       if (!/^[6-9]\d{9}$/.test(cleaned)) {
-        setError(
+        showError(
           "Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9."
         );
         return null;
       }
     } else if (cleaned.length < 7 || cleaned.length > 14) {
-      setError("Please enter a valid mobile number (7–14 digits).");
+      showError("Please enter a valid mobile number (7–14 digits).");
       return null;
     }
     return `${countryCode}${cleaned}`;
   };
 
+  const activateDemoOtpStep = (phoneE164: string) => {
+    setDemoOtpFallback(true);
+    setFormattedPhone(phoneE164);
+    setOtpDigits(DEMO_TEST_OTP.split(""));
+    setCountdown(60);
+    setStep("otp");
+    setInfo(
+      `Demo OTP Fallback active for ${phoneE164}. Auto-filled test OTP ${DEMO_TEST_OTP}.`
+    );
+  };
+
   const sendOtpRequest = async (phoneE164: string) => {
     setError(null);
+    setToastError(null);
     setInfo(null);
     setLoading(true);
     try {
@@ -118,11 +142,17 @@ export default function OperatorPhoneLoginPage() {
       });
       if (!guardRes.ok) {
         const guardErr = await guardRes.json().catch(() => ({}));
-        setError(guardErr.error || "Rate limit exceeded. Please wait.");
+        showError(guardErr.error || "Rate limit exceeded. Please wait.");
         return false;
       }
 
-      // Attempt real Supabase Phone Auth first (preserved intact for production Twilio)
+      // Direct Demo OTP path when USE_DEMO_OTP = true
+      if (USE_DEMO_OTP) {
+        activateDemoOtpStep(phoneE164);
+        return true;
+      }
+
+      // Live Supabase Phone Auth (when USE_DEMO_OTP = false)
       const { error: otpErr } = await supabase.auth.signInWithOtp({
         phone: phoneE164,
       });
@@ -136,23 +166,14 @@ export default function OperatorPhoneLoginPage() {
           msg.includes("sms");
 
         if (isUnsupported) {
-          // Automatic seamless Demo Fallback when Twilio / Phone Auth is not yet configured
-          setDemoOtpFallback(true);
-          setFormattedPhone(phoneE164);
-          setOtpDigits(["1", "2", "3", "4", "5", "6"]);
-          setCountdown(60);
-          setStep("otp");
-          setInfo(
-            `Demo OTP Fallback active for ${phoneE164}. Enter test OTP 123456 to continue.`
-          );
+          activateDemoOtpStep(phoneE164);
           return true;
         }
 
-        setError(otpErr.message);
+        showError(otpErr.message);
         return false;
       }
 
-      // Real SMS dispatched via Supabase
       setDemoOtpFallback(false);
       setFormattedPhone(phoneE164);
       setOtpDigits(["", "", "", "", "", ""]);
@@ -174,7 +195,19 @@ export default function OperatorPhoneLoginPage() {
   };
 
   const handleOtpChange = (index: number, val: string) => {
-    const digit = val.replace(/\D/g, "").slice(-1);
+    const clean = val.replace(/\D/g, "");
+    if (clean.length > 1) {
+      const chars = clean.slice(0, 6).split("");
+      const next = ["", "", "", "", "", ""];
+      chars.forEach((c, i) => {
+        next[i] = c;
+      });
+      setOtpDigits(next);
+      otpRefs.current[Math.min(5, chars.length - 1)]?.focus();
+      return;
+    }
+
+    const digit = clean.slice(-1);
     const next = [...otpDigits];
     next[index] = digit;
     setOtpDigits(next);
@@ -191,45 +224,69 @@ export default function OperatorPhoneLoginPage() {
 
   const handleOtpPaste = (e: React.ClipboardEvent) => {
     const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
-    if (pasted.length === 6) {
+    if (pasted.length > 0) {
       e.preventDefault();
-      setOtpDigits(pasted.split(""));
-      otpRefs.current[5]?.focus();
+      const next = ["", "", "", "", "", ""];
+      pasted.split("").forEach((c, i) => {
+        next[i] = c;
+      });
+      setOtpDigits(next);
+      otpRefs.current[Math.min(5, pasted.length - 1)]?.focus();
     }
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const enteredOTP = otpDigits.join("");
+    setToastError(null);
+
+    // Read both React state AND live DOM input refs to prevent stale controlled-input mismatches
+    const syncedDigits = [0, 1, 2, 3, 4, 5].map((i) => {
+      const refVal = otpRefs.current[i]?.value?.replace(/\D/g, "").slice(-1) ?? "";
+      return otpDigits[i] || refVal;
+    });
+    const enteredOTP = syncedDigits.join("");
+    if (enteredOTP !== otpDigits.join("")) {
+      setOtpDigits(syncedDigits);
+    }
+
     if (enteredOTP.length !== 6) {
-      setError("Please enter all 6 digits of your verification code.");
+      showError("Please enter all 6 digits of your verification code.");
       return;
     }
 
+    const isDemoActive = USE_DEMO_OTP || demoOtpFallback || phoneEnabledLive === false;
+
     setLoading(true);
     try {
-      if (demoOtpFallback) {
+      if (isDemoActive) {
+        if (enteredOTP !== DEMO_TEST_OTP) {
+          showError(`Invalid Demo OTP "${enteredOTP}". Enter ${DEMO_TEST_OTP} to sign in.`);
+          return;
+        }
+
         const res = await fetch("/api/auth/demo-login", {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             mode: "otp",
-            phone: formattedPhone,
+            phone: formattedPhone || `${countryCode}${mobileNumber.replace(/\D/g, "")}`,
             otp: enteredOTP,
           }),
         });
+
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          setError(err.error || "Invalid Demo OTP. Use 123456.");
+          showError(err.error || "Demo OTP verification failed.");
           return;
         }
-        router.replace("/");
-        router.refresh();
+
+        window.location.assign("/");
         return;
       }
 
-      // Real Supabase verifyOtp()
+      // Live Supabase SMS verification (when USE_DEMO_OTP = false & Twilio configured)
       const { data, error: verifyErr } = await supabase.auth.verifyOtp({
         phone: formattedPhone,
         token: enteredOTP,
@@ -237,7 +294,7 @@ export default function OperatorPhoneLoginPage() {
       });
 
       if (verifyErr || !data.session) {
-        setError(verifyErr?.message || "Invalid or expired OTP code.");
+        showError(verifyErr?.message || "Invalid or expired OTP code.");
         return;
       }
 
@@ -250,8 +307,11 @@ export default function OperatorPhoneLoginPage() {
         }
       }
 
-      router.replace("/");
-      router.refresh();
+      window.location.assign("/");
+    } catch (err) {
+      showError(
+        err instanceof Error ? err.message : "Network error while verifying OTP."
+      );
     } finally {
       setLoading(false);
     }
@@ -261,7 +321,7 @@ export default function OperatorPhoneLoginPage() {
     e.preventDefault();
     setError(null);
     if (fullName.trim().length < 2) {
-      setError("Please enter your full name (minimum 2 characters).");
+      showError("Please enter your full name (minimum 2 characters).");
       return;
     }
 
@@ -269,6 +329,7 @@ export default function OperatorPhoneLoginPage() {
     try {
       const res = await fetch("/api/auth/profile", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           fullName: fullName.trim(),
@@ -277,11 +338,10 @@ export default function OperatorPhoneLoginPage() {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        setError(err.error || "Unable to save operator profile.");
+        showError(err.error || "Unable to save operator profile.");
         return;
       }
-      router.replace("/");
-      router.refresh();
+      window.location.assign("/");
     } finally {
       setLoading(false);
     }
@@ -291,10 +351,12 @@ export default function OperatorPhoneLoginPage() {
     roleKey: "commander" | "logistics" | "responder"
   ) => {
     setError(null);
+    setToastError(null);
     setLoading(true);
     try {
       const res = await fetch("/api/auth/demo-login", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           mode: "role",
@@ -304,11 +366,10 @@ export default function OperatorPhoneLoginPage() {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        setError(err.error || "Quick access login failed.");
+        showError(err.error || "Quick access login failed.");
         return;
       }
-      router.replace("/");
-      router.refresh();
+      window.location.assign("/");
     } finally {
       setLoading(false);
     }
@@ -322,36 +383,44 @@ export default function OperatorPhoneLoginPage() {
     icon: React.ReactNode;
     accent: string;
   }> = [
-      {
-        key: "commander",
-        title: "Commander",
-        clearance: "Administrator",
-        desc: "Full crisis control, HITL approvals, scenario switches & dispatches",
-        icon: <Shield className="h-4 w-4 text-cyan-300" />,
-        accent: "border-cyan-500/35 hover:border-cyan-400 bg-cyan-500/10",
-      },
-      {
-        key: "logistics",
-        title: "Logistics Coordinator",
-        clearance: "Logistics Manager",
-        desc: "Supply allocation, route planning, warehouse & fleet dispatches",
-        icon: <Truck className="h-4 w-4 text-emerald-300" />,
-        accent: "border-emerald-500/35 hover:border-emerald-400 bg-emerald-500/10",
-      },
-      {
-        key: "responder",
-        title: "Field Responder",
-        clearance: "Emergency Operator",
-        desc: "Live hazard reporting, GPS tracking, HITL & telemetry operations",
-        icon: <Zap className="h-4 w-4 text-amber-300" />,
-        accent: "border-amber-500/35 hover:border-amber-400 bg-amber-500/10",
-      },
-    ];
+    {
+      key: "commander",
+      title: "Commander",
+      clearance: "Administrator",
+      desc: "Full crisis control, HITL approvals, scenario switches & dispatches",
+      icon: <Shield className="h-4 w-4 text-cyan-300" />,
+      accent: "border-cyan-500/35 hover:border-cyan-400 bg-cyan-500/10",
+    },
+    {
+      key: "logistics",
+      title: "Logistics Coordinator",
+      clearance: "Logistics Manager",
+      desc: "Supply allocation, route planning, warehouse & fleet dispatches",
+      icon: <Truck className="h-4 w-4 text-emerald-300" />,
+      accent: "border-emerald-500/35 hover:border-emerald-400 bg-emerald-500/10",
+    },
+    {
+      key: "responder",
+      title: "Field Responder",
+      clearance: "Emergency Operator",
+      desc: "Live hazard reporting, GPS tracking, HITL & telemetry operations",
+      icon: <Zap className="h-4 w-4 text-amber-300" />,
+      accent: "border-amber-500/35 hover:border-amber-400 bg-amber-500/10",
+    },
+  ];
 
   return (
     <div className="min-h-screen w-full bg-[#070B14] relative overflow-hidden flex items-center justify-center p-4">
       <div className="pointer-events-none absolute -top-40 -left-40 h-96 w-96 rounded-full bg-cyan-500/10 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-40 -right-40 h-96 w-96 rounded-full bg-indigo-500/15 blur-3xl" />
+
+      {/* Floating Error Toast */}
+      {toastError && (
+        <div className="fixed top-4 right-4 z-50 max-w-sm rounded-xl border border-rose-500/50 bg-[#180E16]/95 backdrop-blur-md px-4 py-3 text-xs text-rose-200 shadow-2xl flex items-start gap-2.5">
+          <AlertCircle className="h-4 w-4 text-rose-400 shrink-0 mt-0.5" />
+          <div className="flex-1">{toastError}</div>
+        </div>
+      )}
 
       <div className="w-full max-w-md space-y-4 relative z-10">
         <div className="rounded-2xl border border-slate-700/60 bg-[#0D1425]/85 backdrop-blur-xl p-6 sm:p-7 shadow-[0_20px_60px_rgba(0,0,0,0.65)] space-y-5">
@@ -374,16 +443,16 @@ export default function OperatorPhoneLoginPage() {
             <span
               className={cn(
                 "px-2 py-0.5 rounded-full text-[10px] font-mono border shrink-0",
-                phoneEnabledLive
+                !USE_DEMO_OTP && phoneEnabledLive
                   ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                   : "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
               )}
             >
-              {phoneEnabledLive ? "LIVE SMS" : "DEMO READY"}
+              {!USE_DEMO_OTP && phoneEnabledLive ? "LIVE SMS" : "DEMO OTP"}
             </span>
           </div>
 
-          {/* Auth Mode Switcher: Mobile OTP vs Quick Demo Role */}
+          {/* Auth Mode Switcher */}
           {step === "phone" && (
             <div className="grid grid-cols-2 gap-1 bg-[#080D1A] border border-slate-800 rounded-xl p-1">
               <button
@@ -433,20 +502,18 @@ export default function OperatorPhoneLoginPage() {
             </div>
           )}
 
-          {/* TAB 1: MOBILE NUMBER + OTP FLOW (Real Supabase + Seamless Demo Fallback) */}
+          {/* TAB 1: MOBILE NUMBER + OTP FLOW */}
           {authTab === "mobile" && step === "phone" && (
             <form onSubmit={handleContinue} className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-white">
-                    Mobile Number Sign In
-                  </h2>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {phoneEnabledLive
-                      ? "Receives a real 6-digit SMS code via Supabase."
-                      : "Demo Fallback active — any valid mobile works with OTP 123456."}
-                  </p>
-                </div>
+              <div>
+                <h2 className="text-sm font-semibold text-white">
+                  Mobile Number Sign In
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {!USE_DEMO_OTP && phoneEnabledLive
+                    ? "Receives a real 6-digit SMS code via Supabase."
+                    : `Demo Fallback active — any valid mobile works with OTP ${DEMO_TEST_OTP}.`}
+                </p>
               </div>
 
               <div className="space-y-3">
@@ -508,7 +575,7 @@ export default function OperatorPhoneLoginPage() {
             </form>
           )}
 
-          {/* TAB 2: QUICK DEMO ROLE ACCESS (One-Click Commander / Logistics / Responder) */}
+          {/* TAB 2: QUICK DEMO ROLE ACCESS */}
           {authTab === "demo-roles" && step === "phone" && (
             <div className="space-y-3.5">
               <div>
@@ -589,8 +656,10 @@ export default function OperatorPhoneLoginPage() {
                 </div>
                 <p className="text-xs text-slate-400 mt-1">
                   Verifying <span className="font-mono text-white">{formattedPhone}</span>
-                  {demoOtpFallback && (
-                    <span className="ml-2 text-cyan-300 font-mono">(Test OTP: 123456)</span>
+                  {(USE_DEMO_OTP || demoOtpFallback) && (
+                    <span className="ml-2 text-cyan-300 font-mono">
+                      (Test OTP: {DEMO_TEST_OTP})
+                    </span>
                   )}
                 </p>
               </div>
@@ -655,7 +724,7 @@ export default function OperatorPhoneLoginPage() {
             </form>
           )}
 
-          {/* STEP 3: NEW USER FULL NAME REGISTRATION (for live Supabase OTP users) */}
+          {/* STEP 3: NEW USER FULL NAME REGISTRATION */}
           {step === "profile" && (
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="flex items-center gap-2 text-emerald-400 text-xs font-mono">

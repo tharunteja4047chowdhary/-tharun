@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { USE_DEMO_OTP } from "@/lib/auth-config";
 import { checkAndConsumeOtpRateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -47,6 +48,10 @@ export async function POST(req: NextRequest) {
         },
         { status: 400 }
       );
+    }
+
+    if (USE_DEMO_OTP) {
+      return NextResponse.json({ allowed: true, demoMode: true });
     }
 
     const ip =
