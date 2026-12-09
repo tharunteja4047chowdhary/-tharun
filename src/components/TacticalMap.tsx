@@ -76,7 +76,7 @@ export default function TacticalMap({
   } | null>(null);
 
   const lastCenterRef = useRef<string>("");
-  const [basemap, setBasemap] = useState<"dark" | "streets" | "satellite">("dark");
+  const [basemap, setBasemap] = useState<"satellite" | "streets" | "dark">("satellite");
 
   const [showLayers, setShowLayers] = useState({
     emergencies: true,
@@ -102,6 +102,7 @@ export default function TacticalMap({
     });
 
     L.control.zoom({ position: "topleft" }).addTo(map);
+    L.control.attribution({ position: "bottomleft", prefix: "Leaflet" }).addTo(map);
 
     const baseLayer = L.layerGroup().addTo(map);
     baseLayerRef.current = baseLayer;
@@ -136,28 +137,52 @@ export default function TacticalMap({
     if (!baseGroup) return;
     baseGroup.clearLayers();
 
-    if (basemap === "dark") {
+    if (basemap === "satellite") {
+      // Real high-resolution satellite imagery + transportation & place labels
       L.tileLayer(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 16 }
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxNativeZoom: 18,
+          maxZoom: 19,
+          attribution:
+            "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+        }
       ).addTo(baseGroup);
       L.tileLayer(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 16 }
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxNativeZoom: 17,
+          maxZoom: 19,
+          opacity: 0.75,
+        }
+      ).addTo(baseGroup);
+      L.tileLayer(
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxNativeZoom: 17,
+          maxZoom: 19,
+          opacity: 0.9,
+        }
       ).addTo(baseGroup);
     } else if (basemap === "streets") {
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxNativeZoom: 19,
         maxZoom: 19,
         className: "aegis-osm-dark",
+        attribution: "&copy; OpenStreetMap contributors",
       }).addTo(baseGroup);
     } else {
       L.tileLayer(
-        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 18 }
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        {
+          maxNativeZoom: 16,
+          maxZoom: 19,
+          attribution: "Tiles &copy; Esri",
+        }
       ).addTo(baseGroup);
       L.tileLayer(
         "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
-        { maxZoom: 16 }
+        { maxNativeZoom: 16, maxZoom: 19 }
       ).addTo(baseGroup);
     }
   }, [basemap]);
@@ -478,9 +503,9 @@ export default function TacticalMap({
         <div className="absolute bottom-3 right-3 z-[400] flex items-center gap-1 bg-[#0B111E]/90 backdrop-blur-md border border-slate-700/80 rounded-lg p-1 shadow-lg">
           {(
             [
-              ["dark", "Dark Map"],
-              ["streets", "Streets"],
               ["satellite", "Satellite"],
+              ["streets", "Streets"],
+              ["dark", "Dark Map"],
             ] as const
           ).map(([mode, label]) => (
             <button
