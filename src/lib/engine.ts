@@ -535,10 +535,27 @@ function scheduleNextTick() {
 }
 
 export function ensureSimulationLoopStarted(): void {
+  if (process.env.VERCEL === "1") return;
   const state = getEngineState();
   if (state.started) return;
   state.started = true;
   scheduleNextTick();
+}
+
+export async function tickSimulationIfDue(): Promise<CommandCenterSnapshot> {
+  await ensureSeeded();
+  const sim = await prisma.simulationState.findUnique({
+    where: { id: "singleton" },
+  });
+  if (sim?.isRunning) {
+    const minIntervalMs =
+      sim.speedMultiplier >= 10 ? 280 : sim.speedMultiplier >= 5 ? 550 : 1400;
+    const elapsedMs = Date.now() - sim.updatedAt.getTime();
+    if (elapsedMs >= minIntervalMs) {
+      return stepSimulation(false);
+    }
+  }
+  return getCommandCenterSnapshot();
 }
 
 export function subscribeToStream(cb: Subscriber): () => void {

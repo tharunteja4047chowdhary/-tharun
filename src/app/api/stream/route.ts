@@ -45,6 +45,19 @@ export async function GET(req: NextRequest) {
         // Ignore initial error
       }
 
+      // On Vercel serverless, close stream cleanly after initial snapshot so the client uses /api/state?tick=1
+      if (process.env.VERCEL === "1") {
+        try {
+          controller.enqueue(
+            encoder.encode(`event: serverless\ndata: {"mode":"poll"}\n\n`)
+          );
+          controller.close();
+        } catch {
+          // Ignore close error
+        }
+        return;
+      }
+
       const unsubscribe = subscribeToStream((snapshot) => {
         send(snapshot);
       });

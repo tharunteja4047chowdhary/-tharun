@@ -1,16 +1,35 @@
 import { prisma } from "./prisma";
 import { buildSeedData, LocationAnchor, ScenarioKey, SCENARIOS } from "./seed-data";
 
+let activeSeedPromise: Promise<void> | null = null;
+
 export async function ensureSeeded(
   forceScenario?: ScenarioKey,
   location?: LocationAnchor
 ): Promise<void> {
   if (!forceScenario && !location) {
+    if (activeSeedPromise) {
+      await activeSeedPromise;
+      return;
+    }
     const existing = await prisma.simulationState.findUnique({
       where: { id: "singleton" },
     });
     if (existing) return;
+    activeSeedPromise = runSeedInternal(forceScenario, location).finally(() => {
+      activeSeedPromise = null;
+    });
+    await activeSeedPromise;
+    return;
   }
+
+  await runSeedInternal(forceScenario, location);
+}
+
+async function runSeedInternal(
+  forceScenario?: ScenarioKey,
+  location?: LocationAnchor
+): Promise<void> {
 
   const scenarioKey: ScenarioKey = forceScenario ?? "coastal-cyclone";
   const data = buildSeedData(scenarioKey, location);

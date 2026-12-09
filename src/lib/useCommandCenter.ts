@@ -24,11 +24,48 @@ export function useCommandCenter() {
   const [locationError, setLocationError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const lastSseAtRef = useRef<number>(0);
+  const pollingModeRef = useRef<boolean>(false);
+
   useEffect(() => {
     let mounted = true;
     let es: EventSource | null = null;
     let sseTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let pollInFlight = false;
     const controller = new AbortController();
+
+    const startAdaptivePoller = () => {
+      if (pollTimer) return;
+      pollTimer = setInterval(async () => {
+        if (!mounted || pollInFlight || document.hidden) return;
+        const sseStale = Date.now() - lastSseAtRef.current > 2200;
+        if (!pollingModeRef.current && !sseStale) return;
+
+        pollInFlight = true;
+        try {
+          const res = await fetch("/api/state?tick=1", {
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          if (res.status === 401) {
+            window.location.assign("/login");
+            return;
+          }
+          if (res.ok) {
+            const data = (await res.json()) as CommandCenterSnapshot;
+            if (mounted && data?.simulation) {
+              setSnapshot(data);
+              if (pollingModeRef.current) setSseConnected(true);
+            }
+          }
+        } catch {
+          // Ignore transient network failures
+        } finally {
+          pollInFlight = false;
+        }
+      }, 1500);
+    };
 
     const startSseAfterWindowLoad = () => {
       const openStream = () => {
@@ -39,11 +76,19 @@ export function useCommandCenter() {
           es.onopen = () => {
             if (mounted) setSseConnected(true);
           };
+          es.addEventListener("serverless", () => {
+            pollingModeRef.current = true;
+            if (mounted) setSseConnected(true);
+            es?.close();
+            es = null;
+            startAdaptivePoller();
+          });
           es.onmessage = (ev) => {
             if (!mounted) return;
             try {
               const data = JSON.parse(ev.data) as CommandCenterSnapshot;
               if (data?.simulation) {
+                lastSseAtRef.current = Date.now();
                 setSnapshot(data);
                 setSseConnected(true);
               }
@@ -52,8 +97,9 @@ export function useCommandCenter() {
             }
           };
           es.onerror = () => {
-            if (mounted) setSseConnected(false);
+            if (mounted && !pollingModeRef.current) setSseConnected(false);
           };
+          startAdaptivePoller();
         }, 120);
       };
 
@@ -103,6 +149,7 @@ export function useCommandCenter() {
       mounted = false;
       controller.abort();
       if (sseTimer) clearTimeout(sseTimer);
+      if (pollTimer) clearInterval(pollTimer);
       window.removeEventListener("beforeunload", handleBeforeUnload);
       es?.close();
     };
